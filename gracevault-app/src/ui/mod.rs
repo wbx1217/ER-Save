@@ -1,0 +1,488 @@
+//! Root composition and shell chrome for the Batch 2 window. Components live in
+//! `sidebar`, `topbar`, `list`, `inspector` and `modals`.
+
+pub mod inspector;
+pub mod list;
+pub mod modals;
+pub mod sidebar;
+pub mod topbar;
+pub mod widgets;
+
+use crate::app::GraceApp;
+use crate::theme::{FONT_MONO, FONT_UI, Palette};
+use gracevault_app::model::{BannerTone, ToastTone, ViewKind};
+use gpui_kit::base::FocusTrapElement as _;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
+    let color: Hsla = color.into();
+    vec![BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.))]
+}
+
+pub fn render(app: &mut GraceApp, window: &mut Window, cx: &mut Context<GraceApp>) -> AnyElement {
+    let p = app.palette();
+    let compact_w = app.is_compact_width(window);
+    let compact_h = app.is_compact_height(window);
+
+    let root = div()
+        .id("gracevault-root")
+        .relative()
+        .size_full()
+        .flex()
+        .flex_col()
+        .bg(p.base)
+        .text_color(p.text)
+        .font_family(FONT_UI)
+        .track_focus(&app.focus.root)
+        .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+            this.handle_key(event, window, cx);
+        }));
+
+    let body = div()
+        .flex()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .child(sidebar::render(
+            app, window, cx, &p, compact_w, compact_h,
+        ))
+        .child(workspace(app, window, cx, &p, compact_w, compact_h));
+
+    let mut root = root.child(body);
+
+    if let Some(overlay) = modals::render_overlays(app, window, cx, &p, compact_w, compact_h) {
+        let trapped = div()
+            .id("overlay-trap")
+            .absolute()
+            .inset_0()
+            .track_focus(&app.focus.overlay_trap)
+            .focus_trap("overlay-trap", &app.focus.overlay_trap)
+            .child(overlay);
+        root = root.child(trapped);
+    }
+    if let Some(toast) = render_toast(app, window, cx, &p) {
+        root = root.child(toast);
+    }
+    root.child(render_sr_status(app, &p)).into_any_element()
+}
+
+fn workspace(
+    app: &mut GraceApp,
+    window: &mut Window,
+    cx: &mut Context<GraceApp>,
+    p: &Palette,
+    compact_w: bool,
+    compact_h: bool,
+) -> AnyElement {
+    let pad_x = if compact_w { 12. } else { 16. };
+    let pad_top = if compact_w { 10. } else { 14. };
+    let pad_bottom = if compact_w { 12. } else { 16. };
+    let gap = if compact_w { 10. } else { 14. };
+    let split_gap = if compact_w { 12. } else { 16. };
+    let inspector_w = if compact_w { 308. } else { 328. };
+    let is_recycle = app.model.state.view.kind == ViewKind::Recycle;
+
+    let mut col = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .h_full()
+        .bg(p.base)
+        .pl(px(pad_x))
+        .pr(px(pad_x))
+        .pt(px(pad_top))
+        .pb(px(pad_bottom))
+        .gap(px(gap));
+
+    if let Some(banner) = render_migration_banner(app, window, cx, p) {
+        col = col.child(banner);
+    }
+    if let Some(banner) = render_banner(app, window, cx, p) {
+        col = col.child(banner);
+    }
+
+    col = col.child(topbar::render(
+        app, window, cx, p, compact_w, compact_h,
+    ));
+
+    let history = div()
+        .id("history-panel")
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w(px(0.))
+        .min_h(px(0.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .rounded(px(12.))
+        .overflow_hidden()
+        .when(!is_recycle, |d| {
+            d.child(list::render_filter(
+                app, window, cx, p, compact_w, compact_h,
+            ))
+        })
+        .child(
+            div()
+                .id("list-wrap")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .px(px(if compact_w { 6. } else { 8. }))
+                .pb(px(if compact_w { 2. } else { 4. }))
+                .child(list::render_rows(
+                    app, window, cx, p, compact_w, compact_h,
+                )),
+        )
+        .child(list::render_footer(
+            app, window, cx, p, compact_w, compact_h,
+        ));
+
+    let mut insp_content = inspector::render(app, window, cx, p, compact_w, compact_h);
+    if !app.model.state.inspector.is_detail() {
+        insp_content = div()
+            .id("inspector-trap")
+            .w_full()
+            .track_focus(&app.focus.inspector_trap)
+            .focus_trap("inspector-trap", &app.focus.inspector_trap)
+            .child(insp_content)
+            .into_any_element();
+    }
+    let inspector = div()
+        .id("inspector-panel")
+        .flex()
+        .flex_col()
+        .w(px(inspector_w))
+        .flex_shrink_0()
+        .h_full()
+        .min_h(px(0.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .rounded(px(12.))
+        .overflow_hidden()
+        .child(
+            div()
+                .id("inspector-scroll")
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h(px(0.))
+                .overflow_y_scroll()
+                .px(px(if compact_w { 14. } else { 16. }))
+                .py(px(if compact_h { 12. } else { 16. }))
+                .child(insp_content),
+        );
+
+    let split = div()
+        .flex()
+        .flex_1()
+        .min_h(px(0.))
+        .w_full()
+        .gap(px(split_gap))
+        .child(history)
+        .child(inspector);
+
+    col.child(split).into_any_element()
+}
+
+fn banner_colors(tone: BannerTone, p: &Palette) -> (Rgba, Rgba, Rgba) {
+    match tone {
+        BannerTone::Error => (p.danger_soft, p.danger_border, p.danger),
+        BannerTone::Warning => (p.gold_soft, p.gold_border, p.gold),
+        BannerTone::Success => (p.success_soft, p.success_border, p.success),
+        BannerTone::Info => (p.accent_soft, p.selected_border, p.accent_ink),
+    }
+}
+
+fn banner_strip(
+    id: &'static str,
+    title: impl Into<SharedString>,
+    message: impl Into<SharedString>,
+    tone: BannerTone,
+    p: &Palette,
+    action_label: &'static str,
+    on_action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let (bg, border, fg) = banner_colors(tone, p);
+    let title: SharedString = title.into();
+    let message: SharedString = message.into();
+    div()
+        .id(id)
+        .role(Role::Alert)
+        .aria_label(format!("{}：{}", title, message))
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .w_full()
+        .px(px(11.))
+        .py(px(8.))
+        .rounded(px(9.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .min_w(px(0.))
+                .flex_1()
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(relative(1.45))
+                        .text_color(p.text2)
+                        .child(message),
+                ),
+        )
+        .child(
+            div()
+                .id(format!("{id}-action"))
+                .role(Role::Button)
+                .aria_label(action_label)
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
+                .cursor_pointer()
+                .flex_shrink_0()
+                .px(px(8.))
+                .py(px(4.))
+                .rounded(px(6.))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(fg)
+                .hover(move |s| s.bg(p.hover))
+                .child(action_label)
+                .on_click(on_action),
+        )
+}
+
+fn render_migration_banner(
+    app: &mut GraceApp,
+    _window: &mut Window,
+    cx: &mut Context<GraceApp>,
+    p: &Palette,
+) -> Option<Stateful<Div>> {
+    if app.migration_acknowledged {
+        return None;
+    }
+    let notice = app.model.state.migration_notice.clone()?;
+    Some(banner_strip(
+        "migration-banner",
+        "已迁移旧版数据",
+        notice,
+        BannerTone::Info,
+        p,
+        "知道了",
+        cx.listener(|this, _, window, cx| this.act_migration_ack(window, cx)),
+    ))
+}
+
+fn render_banner(
+    app: &mut GraceApp,
+    _window: &mut Window,
+    cx: &mut Context<GraceApp>,
+    p: &Palette,
+) -> Option<Stateful<Div>> {
+    let banner = app.model.state.banner.clone();
+    let warnings = app.model.state.integration_warnings.clone();
+    if banner.is_none() && warnings.is_empty() {
+        return None;
+    }
+    let mut col = div()
+        .id("runtime-banners")
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .w_full();
+    // US-70/77: every persistent startup/runtime warning (index recovery,
+    // empty-vault rebuild, hotkey/tray/autostart failure) points at the local
+    // log location; the settings dialog has an "打开日志位置" button.
+    let log_hint = gracevault_app::desktop::logging::log_path()
+        .map(|p| format!("日志位置：{}（设置 → 打开日志位置）", p.display()))
+        .unwrap_or_default();
+    if let Some(banner) = banner {
+        let message = if log_hint.is_empty() {
+            banner.message
+        } else {
+            format!("{}\n{}", banner.message, log_hint)
+        };
+        col = col.child(banner_strip(
+            "runtime-banner",
+            banner.title,
+            message,
+            banner.tone,
+            p,
+            "关闭",
+            cx.listener(|this, _, window, cx| this.act_banner_dismiss(window, cx)),
+        ));
+    }
+    // B4 (US-64/70): hotkey / tray / autostart failures are persistent warnings
+    // (never a 2.2 s toast). They stay visible until the user dismisses them;
+    // the ordinary runtime banner above keeps its own dismiss action.
+    if !warnings.is_empty() {
+        let message = if log_hint.is_empty() {
+            warnings.join("\n")
+        } else {
+            format!("{}\n{}", warnings.join("\n"), log_hint)
+        };
+        col = col.child(banner_strip(
+            "integration-warnings",
+            "系统集成警告",
+            message,
+            BannerTone::Warning,
+            p,
+            "关闭",
+            cx.listener(|this, _, window, cx| {
+                if this.model.dismiss_integration_warnings() {
+                    window.focus(&this.focus.root, cx);
+                    cx.notify();
+                }
+            }),
+        ));
+    }
+    Some(col)
+}
+
+fn render_toast(
+    app: &mut GraceApp,
+    window: &mut Window,
+    cx: &mut Context<GraceApp>,
+    p: &Palette,
+) -> Option<Stateful<Div>> {
+    let toast = app.model.state.toast.clone()?;
+    let top = app.toast_top(window);
+    let action = toast.action;
+    let check_color = if toast.tone == ToastTone::Error {
+        p.danger
+    } else {
+        p.toast_check
+    };
+    let mut row = div()
+        .id("toast")
+        .role(Role::Status)
+        .aria_label(toast.text.clone())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .max_w(px(620.))
+        .px(px(12.))
+        .py(px(9.))
+        .rounded(px(11.))
+        .bg(p.toast_bg)
+        .text_color(p.toast_text)
+        .text_size(px(12.))
+        .font_weight(FontWeight::MEDIUM)
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_color(check_color)
+                .child(widgets::icon_el(
+                    if toast.tone == ToastTone::Error {
+                        gpui_kit::assets::IconName::CircleAlert
+                    } else {
+                        gpui_kit::assets::IconName::Check
+                    },
+                    14.,
+                    check_color,
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(1.))
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .when(toast.tone == ToastTone::Error, |d| {
+                            d.whitespace_normal().line_height(relative(1.4))
+                        })
+                        .when(toast.tone != ToastTone::Error, |d| d.truncate())
+                        .child(toast.text.clone()),
+                )
+                .when_some(toast.subtitle.clone(), |d, sub| {
+                    d.child(
+                        div()
+                            .text_size(px(11.))
+                            .line_height(relative(1.35))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(p.toast_text)
+                            .whitespace_normal()
+                            .child(sub),
+                    )
+                }),
+        );
+    if let Some(action) = action {
+        row = row.child(
+            div()
+                .id("toast-action")
+                .role(Role::Button)
+                .aria_label(action.label())
+                .focusable()
+                .tab_stop(true)
+                .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
+                .cursor_pointer()
+                .flex_shrink_0()
+                .h(px(24.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .text_size(px(11.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.toast_action)
+                .hover(move |s| s.bg(p.hover))
+                .child(action.label())
+                .on_click(cx.listener(|this, _, window, cx| this.act_toast_action(window, cx))),
+        );
+    }
+    Some(
+        div()
+            .id("toast-layer")
+            .absolute()
+            .top(px(top))
+            .left_0()
+            .right_0()
+            .flex()
+            .justify_center()
+            .child(row),
+    )
+}
+
+fn render_sr_status(app: &GraceApp, p: &Palette) -> Stateful<Div> {
+    let text = if app.announce.is_empty() {
+        " ".to_string()
+    } else {
+        app.announce.clone()
+    };
+    div()
+        .id("sr-status")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .absolute()
+        .top(px(0.))
+        .left(px(0.))
+        .w(px(1.))
+        .h(px(1.))
+        .overflow_hidden()
+        .text_color(p.text)
+        .child(text)
+}
+
+// Keep the font constants referenced even when compact builds tree-shake.
+#[allow(dead_code)]
+fn _font_markers() -> (&'static str, &'static str) {
+    (FONT_UI, FONT_MONO)
+}
