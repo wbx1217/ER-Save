@@ -14,6 +14,7 @@
 //! multi-profile switching belongs to B3.
 
 use crate::app::GraceApp;
+use crate::ui::widgets;
 use gracevault_app::model::ViewKind;
 use gracevault_app::theme::{self, FONT_NUM, FONT_UI, Palette, ThemeChoice};
 use gpui_kit::assets::IconName;
@@ -457,6 +458,8 @@ fn nav_item(
     };
     let icon_color = if active { p.accent_ink } else { p.text3 };
     let group_name: SharedString = format!("nav-item-{id}").into();
+    let tip_text: SharedString = format!("{label} ({count})").into();
+    let p_tip = *p;
     let mut item = div()
         .id(id)
         .role(Role::Button)
@@ -470,7 +473,13 @@ fn nav_item(
         .h(px(height))
         .rounded(px(if rail { 10. } else { 9. }))
         .text_color(if active { p.text } else { p.text2 })
-        .when(rail, |d| d.w(px(44.)).justify_center())
+        .when(rail, move |d| {
+            let tip = tip_text.clone();
+            d.w(px(44.))
+                .justify_center()
+                .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
+        })
         .when(!rail, |d| {
             d.w_full().gap(px(9.)).pl(px(10.)).pr(px(10.))
         })
@@ -557,6 +566,7 @@ fn settings_item(
     };
     let icon_color = if open { p.accent_ink } else { p.text3 };
     let group_name: SharedString = "nav-settings-item".into();
+    let p_tip = *p;
     let mut item = div()
         .id("nav-settings")
         .role(Role::Button)
@@ -569,7 +579,12 @@ fn settings_item(
         .h(px(height))
         .rounded(px(if rail { 10. } else { 9. }))
         .text_color(if open { p.text } else { p.text2 })
-        .when(rail, |d| d.w(px(44.)).justify_center())
+        .when(rail, move |d| {
+            d.w(px(44.))
+                .justify_center()
+                .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                .tooltip(move |_, cx| widgets::tooltip_view("设置", &p_tip, cx))
+        })
         .when(!rail, |d| {
             d.w_full().gap(px(9.)).pl(px(10.)).pr(px(10.))
         })
@@ -639,6 +654,7 @@ fn tool_item(
         34.
     };
     let group_name: SharedString = format!("nav-tool-{id}").into();
+    let p_tip = *p;
     let mut item = div()
         .id(id)
         .role(Role::Button)
@@ -652,7 +668,12 @@ fn tool_item(
         .h(px(height))
         .rounded(px(if rail { 10. } else { 9. }))
         .text_color(p.text2)
-        .when(rail, |d| d.w(px(44.)).justify_center())
+        .when(rail, move |d| {
+            d.w(px(44.))
+                .justify_center()
+                .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                .tooltip(move |_, cx| widgets::tooltip_view(label, &p_tip, cx))
+        })
         .when(!rail, |d| {
             d.w_full().gap(px(9.)).pl(px(10.)).pr(px(10.))
         })
@@ -736,16 +757,20 @@ fn theme_button(
 ) -> Stateful<Div> {
     let selected = choice == current;
     let fg = if selected { p.text } else { p.text3 };
+    let tip: SharedString = format!("外观：{}", choice.label()).into();
+    let p_tip = *p;
     div()
         .id(format!("theme-choice-{}", choice.as_str()))
         .role(Role::Button)
-        .aria_label(format!("外观：{}", choice.label()))
+        .aria_label(tip.clone())
         .aria_toggled(if selected {
             Toggled::True
         } else {
             Toggled::False
         })
         .aria_description("外观模式")
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -772,11 +797,15 @@ fn theme_cycle_button(
     p: &Palette,
     cx: &mut Context<GraceApp>,
 ) -> Stateful<Div> {
+    let tip: SharedString = format!("切换外观（当前：{}）", choice.label()).into();
+    let p_tip = *p;
     div()
         .id("theme-cycle")
         .role(Role::Button)
-        .aria_label(format!("切换外观（当前：{}）", choice.label()))
+        .aria_label(tip.clone())
         .aria_description(format!("外观：{}（点击切换）", choice.label()))
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
         .focusable()
         .tab_stop(true)
         .cursor_pointer()
@@ -824,10 +853,23 @@ fn profile_card(
     };
 
     if rail {
+        let readonly = profile.map(|pr| pr.is_readonly).unwrap_or(false);
+        let tip: SharedString = if has_profile {
+            if readonly {
+                format!("档案：{name} · 只读练 Boss（点击切换）").into()
+            } else {
+                format!("档案：{name}（点击切换）").into()
+            }
+        } else {
+            "未发现存档（点击查看档案）".into()
+        };
+        let p_tip = *p;
         return div()
             .id("profile-card")
             .role(Role::Button)
             .aria_label(format!("{aria}，打开档案切换"))
+            .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+            .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
             .focusable()
             .tab_stop(true)
             .track_focus(handle)

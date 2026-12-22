@@ -6,9 +6,10 @@ use crate::ui;
 use gracevault_app::b5_platform;
 use gracevault_app::desktop;
 use gracevault_app::model::{
-    AppModel, AppSettings, AppState, Busy, CloseChoice, ExportFinish, ExportJob, ExportStart,
-    GameLaunchFinish, HotkeyField, Inspector, JournalFinish, JournalJob, PreviewJob, ProfileKey,
-    RestoreFinish, RestoreJob, RestoreMode, SaveJob, SettingsSaveOutcome, ToastAction, ToastTone,
+    AppModel, AppSettings, AppState, Busy, CloseChoice, ContextMenuAction, ExportFinish, ExportJob,
+    ExportStart, GameLaunchFinish, HotkeyField, Inspector, JournalFinish, JournalJob, PreviewJob,
+    ProfileKey, RestoreFinish, RestoreJob, RestoreMode, SaveJob, SettingsSaveOutcome, ToastAction,
+    ToastTone,
 };
 use gracevault_app::platform::{self, Chime};
 use gracevault_app::theme::{self, Palette, ThemeChoice};
@@ -335,6 +336,9 @@ impl GraceApp {
                 this.sync_tray(cx);
                 cx.notify();
             } else {
+                if this.model.close_context_menu() {
+                    cx.notify();
+                }
                 this.sync_tray(cx);
             }
         });
@@ -1499,8 +1503,14 @@ impl GraceApp {
     fn global_actions_blocked(&self, window: &Window, cx: &App) -> bool {
         let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         let note_focused = self.note_input.read(cx).focus_handle(cx).is_focused(window);
+        let game_path_focused = self
+            .game_path_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
         search_focused
             || note_focused
+            || game_path_focused
             || self.model.has_blocking_dialog_for_global_action()
             || self.model.is_settings_capturing()
     }
@@ -1951,6 +1961,12 @@ impl GraceApp {
         let mods = event.keystroke.modifiers;
         let search_focused = self.search_input.read(cx).focus_handle(cx).is_focused(window);
         let note_focused = self.note_input.read(cx).focus_handle(cx).is_focused(window);
+        let game_path_focused = self
+            .game_path_input
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let any_input_focused = search_focused || note_focused || game_path_focused;
 
         // B4 hotkey capture owns the keyboard: Esc cancels, any other
         // non-modifier combination is validated as a binding for the row.
@@ -2006,6 +2022,8 @@ impl GraceApp {
                 self.act_close_journal(window, cx);
             } else if self.model.state.export_confirm.is_some() {
                 self.act_export_confirm_cancel(window, cx);
+            } else if self.model.state.context_menu.is_some() {
+                self.act_close_context_menu(cx);
             } else if self.model.state.note_editing.is_some() {
                 self.act_note_cancel(window, cx);
             } else if matches!(self.model.state.inspector, Inspector::Confirm(_)) {
@@ -2057,22 +2075,29 @@ impl GraceApp {
         {
             if self.model.state.shortcut_help_open {
                 self.act_shortcut_help_close(window, cx);
-            } else if !self.modal_open()
-                && !search_focused
-                && !note_focused
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            if !self.modal_open()
+                && !any_input_focused
                 && self.model.state.note_editing.is_none()
             {
                 self.act_shortcut_help_open(window, cx);
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
             }
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
+            if !any_input_focused {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
         }
 
         if key == "f8" && !mods.control && !mods.alt && !mods.platform {
             if !self.modal_open()
-                && !search_focused
-                && !note_focused
+                && !any_input_focused
                 && self.model.state.note_editing.is_none()
             {
                 self.act_save(mods.shift, window, cx);
@@ -2084,66 +2109,151 @@ impl GraceApp {
 
         if key == "/" && !mods.control && !mods.alt && !mods.platform {
             if !self.modal_open()
-                && !search_focused
-                && !note_focused
+                && !any_input_focused
                 && self.model.state.note_editing.is_none()
             {
                 self.search_input.update(cx, |state, cx| {
                     state.focus(window, cx);
                 });
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
             }
-            window.prevent_default();
-            cx.stop_propagation();
+            if !any_input_focused {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+        }
+
+        if any_input_focused {
+            return;
+        }
+        if self.modal_open()
+            || self.model.state.has_blocking_overlay()
+            || self.model.state.note_editing.is_some()
+        {
             return;
         }
 
-        if search_focused || note_focused {
-            return;
-        }
-        if self.modal_open() {
-            return;
-        }
-
+        let no_mods = !mods.control && !mods.alt && !mods.platform && !mods.shift;
         match key.as_str() {
-            "up" => {
-                self.step_selection(-1, window, cx);
+            "up" if !mods.control && !mods.alt && !mods.platform => {
+                if self.model.select_adjacent(-1) {
+                    window.focus(&self.focus.root, cx);
+                    self.after_change(window, cx);
+                    cx.notify();
+                }
+                window.prevent_default();
                 cx.stop_propagation();
             }
-            "down" => {
-                self.step_selection(1, window, cx);
+            "down" if !mods.control && !mods.alt && !mods.platform => {
+                if self.model.select_adjacent(1) {
+                    window.focus(&self.focus.root, cx);
+                    self.after_change(window, cx);
+                    cx.notify();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "home" if no_mods => {
+                if self.model.select_page_edge(true) {
+                    window.focus(&self.focus.root, cx);
+                    self.after_change(window, cx);
+                    cx.notify();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "end" if no_mods => {
+                if self.model.select_page_edge(false) {
+                    window.focus(&self.focus.root, cx);
+                    self.after_change(window, cx);
+                    cx.notify();
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "f2" if no_mods => {
+                if !self.model.is_busy() && !self.model.export_in_flight() {
+                    if let Some(record) = self.model.selected_record() {
+                        if !record.deleted && self.model.can_edit_note(record.id) {
+                            let id = record.id;
+                            self.act_rename(id, window, cx);
+                        }
+                    }
+                }
+                window.prevent_default();
+                cx.stop_propagation();
+            }
+            "delete" if no_mods => {
+                if !self.model.is_busy() && !self.model.export_in_flight() {
+                    if let Some(record) = self.model.selected_record().cloned() {
+                        if !record.deleted {
+                            if self.model.can_delete(record.id) {
+                                self.act_delete(record.id, window, cx);
+                            }
+                        } else if self.model.can_purge(record.id) {
+                            self.act_purge_open(record.id, window, cx);
+                        }
+                    }
+                }
+                window.prevent_default();
                 cx.stop_propagation();
             }
             _ => {}
         }
     }
 
-    fn step_selection(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
-        let ids: Vec<i64> = self.model.state.output.items.iter().map(|i| i.id()).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let current = self
-            .model
-            .state
-            .selected_id()
-            .and_then(|id| ids.iter().position(|x| *x == id));
-        let target = match current {
-            Some(i) => {
-                let n = i as isize + delta;
-                // Review 5 / design spec §4.2: arrow keys move within the
-                // current page only. Paging is an explicit pager action.
-                if n < 0 || n as usize >= ids.len() {
-                    return;
-                }
-                Some(n as usize)
-            }
-            None => Some(if delta >= 0 { 0 } else { ids.len() - 1 }),
-        };
-        if let Some(i) = target {
-            self.model.select(ids[i]);
-            window.focus(&self.focus.root, cx);
+    // ------------------------------------------------------------------
+    // Batch 7: Snapshot row context menu
+    // ------------------------------------------------------------------
+
+    pub fn act_open_context_menu(
+        &mut self,
+        snapshot_id: i64,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let x = f32::from(pos.x).round() as i32;
+        let y = f32::from(pos.y).round() as i32;
+        if self.model.open_context_menu(snapshot_id, x, y) {
             self.after_change(window, cx);
             cx.notify();
+        }
+    }
+
+    pub fn act_close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.model.close_context_menu() {
+            cx.notify();
+        }
+    }
+
+    pub fn act_context_menu_action(
+        &mut self,
+        snapshot_id: i64,
+        action: ContextMenuAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.model.close_context_menu();
+        match action {
+            ContextMenuAction::Restore => self.act_restore_open(snapshot_id, window, cx),
+            ContextMenuAction::ToggleStar => self.act_star(snapshot_id, window, cx),
+            ContextMenuAction::EditNote => self.act_rename(snapshot_id, window, cx),
+            ContextMenuAction::InspectJournal => {
+                self.act_open_journal_for(snapshot_id, window, cx);
+            }
+            ContextMenuAction::Export => {
+                if self.model.selected_id() != Some(snapshot_id) {
+                    let _ = self.model.select(snapshot_id);
+                }
+                self.act_export_selected(window, cx);
+            }
+            ContextMenuAction::Delete => self.act_delete(snapshot_id, window, cx),
+            ContextMenuAction::Rescue => self.act_rescue(snapshot_id, window, cx),
+            ContextMenuAction::Purge => self.act_purge_open(snapshot_id, window, cx),
         }
     }
 
@@ -3265,6 +3375,32 @@ impl GraceApp {
     /// With no snapshot an Info notice is shown and no modal opens.
     pub fn act_open_journal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.model.open_journal() {
+            Some(job) => {
+                self.f9.reset();
+                self.focus_later(FocusAfter::JournalClose, cx);
+                self.after_change(window, cx);
+                cx.notify();
+                self.run_journal_job(job, cx);
+            }
+            None => {
+                if let Some(t) = self.model.state.toast.as_ref() {
+                    self.announce(t.text.clone());
+                }
+                self.after_change(window, cx);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Open the journal modal for an explicit `snapshot_id` (including deleted
+    /// recycle-bin rows from the snapshot context menu).
+    pub fn act_open_journal_for(
+        &mut self,
+        snapshot_id: i64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.model.open_journal_for(snapshot_id) {
             Some(job) => {
                 self.f9.reset();
                 self.focus_later(FocusAfter::JournalClose, cx);

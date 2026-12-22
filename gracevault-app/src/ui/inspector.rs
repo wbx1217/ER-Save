@@ -312,10 +312,14 @@ pub(crate) fn icon_only_button(
     let hover_bg = p.hover;
     let hover_fg = p.text;
     let focus_c = p.focus;
+    let p_tip = *p;
+    let tip = label.clone();
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label.to_string())
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
         .flex()
         .items_center()
         .justify_center()
@@ -442,10 +446,13 @@ fn preview_block(
             .rounded(px(14.))
             .bg(rgba(MEDIA_CONTROL_BG))
             .child(widgets::icon_el(IconName::Expand, 13., rgb(OVERLAY_FG)));
+        let p_tip = *p;
         div()
             .id("insp-preview")
             .role(Role::Button)
             .aria_label(format!("放大预览：{title}"))
+            .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+            .tooltip(move |_, cx| widgets::tooltip_view("点击放大预览", &p_tip, cx))
             .track_focus(&app.focus.preview_btn)
             .tab_stop(true)
             .relative()
@@ -980,8 +987,10 @@ fn render_detail(
         } else {
             "收藏这个时刻"
         };
+        let star_hint = if starred { "取消收藏" } else { "收藏" };
         let fg = if starred { p.gold } else { p.text3 };
         let star_enabled = !busy;
+        let p_tip = *p;
         let star = div()
             .id("insp-star")
             .role(Role::Button)
@@ -991,6 +1000,8 @@ fn render_detail(
             } else {
                 Toggled::False
             })
+            .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+            .tooltip(move |_, cx| widgets::tooltip_view(star_hint, &p_tip, cx))
             .flex()
             .items_center()
             .justify_center()
