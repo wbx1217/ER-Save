@@ -14,8 +14,9 @@ use crate::ui::widgets::{self, ButtonVariant};
 use chrono::{Datelike, Local, TimeZone, Weekday};
 use gracevault_app::theme::{FONT_NUM, FONT_UI, Palette};
 use gracevault_app::model::{
-    category_label, display_title, format_playtime, format_timestamp, Busy, ConfirmState, ErrorKind,
-    ErrorState, Inspector, SnapshotRecord, SuccessState, NOTE_MAX_CHARS,
+    category_label, display_title, format_playtime, format_signed_i64, format_signed_playtime,
+    format_timestamp, Busy, ConfirmState, ErrorKind, ErrorState, Inspector, RestoreDelta,
+    SnapshotRecord, SuccessState, NOTE_MAX_CHARS,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
@@ -1347,6 +1348,237 @@ fn compare_loading_row(p: &Palette, compact: bool) -> Div {
         )
 }
 
+#[derive(Clone, Copy)]
+enum DeltaPillTone {
+    Negative,
+    Positive,
+    Neutral,
+    Highlight,
+}
+
+fn delta_tone_for_progress(delta: i64) -> DeltaPillTone {
+    if delta < 0 {
+        DeltaPillTone::Negative
+    } else if delta > 0 {
+        DeltaPillTone::Positive
+    } else {
+        DeltaPillTone::Neutral
+    }
+}
+
+fn delta_pill(
+    label: &'static str,
+    value: String,
+    tone: DeltaPillTone,
+    on_warning_card: bool,
+    p: &Palette,
+    compact: bool,
+) -> Div {
+    let (bg, border, value_color) = match tone {
+        DeltaPillTone::Negative => (p.danger_soft, p.danger_border, p.danger),
+        DeltaPillTone::Positive => (p.success_soft, p.success_border, p.success),
+        DeltaPillTone::Neutral => (p.surface, p.line, p.text2),
+        DeltaPillTone::Highlight => (
+            if on_warning_card {
+                p.surface
+            } else {
+                p.gold_soft
+            },
+            p.gold_border,
+            p.gold,
+        ),
+    };
+    let font_size = if compact { 10.5 } else { 11. };
+    let line_h = if compact { 15. } else { 16. };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .px(px(7.))
+        .py(px(if compact { 2.5 } else { 3. }))
+        .rounded(px(6.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .child(
+            div()
+                .text_size(px(font_size))
+                .line_height(px(line_h))
+                .text_color(p.text3)
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(FONT_NUM)
+                .text_size(px(font_size))
+                .line_height(px(line_h))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(value_color)
+                .whitespace_nowrap()
+                .child(value),
+        )
+}
+
+/// Structured progress delta summary card (`target - current`) shown on the
+/// restore confirmation page. Returns `None` when neither side yielded any
+/// comparable metric so unparseable saves never display misleading zero deltas.
+fn restore_delta_block(delta: &RestoreDelta, p: &Palette, compact: bool) -> Option<Stateful<Div>> {
+    let has_any_metric = delta.level_delta.is_some()
+        || delta.playtime_delta_secs.is_some()
+        || delta.runes_delta.is_some()
+        || delta.death_delta.is_some()
+        || delta.location_changed;
+    if !has_any_metric {
+        return None;
+    }
+
+    let all_unchanged = delta.level_delta.unwrap_or(0) == 0
+        && delta.playtime_delta_secs.unwrap_or(0) == 0
+        && delta.runes_delta.unwrap_or(0) == 0
+        && delta.death_delta.unwrap_or(0) == 0
+        && !delta.location_changed;
+
+    let is_regression = delta.is_regression;
+    let card_bg = if is_regression { p.gold_soft } else { p.surface2 };
+    let card_border = if is_regression { p.gold_border } else { p.line };
+
+    let mut summary_parts: Vec<String> = Vec::new();
+    if is_regression {
+        summary_parts.push("注意：将回退部分进度".to_string());
+    }
+
+    let mut pills = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(5.))
+        .w_full();
+
+    if all_unchanged {
+        summary_parts.push("角色进度基本一致".to_string());
+        pills = pills.child(
+            div()
+                .px(px(8.))
+                .py(px(if compact { 2.5 } else { 3. }))
+                .rounded(px(6.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.line)
+                .text_size(px(if compact { 10.5 } else { 11. }))
+                .line_height(px(if compact { 15. } else { 16. }))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(p.text2)
+                .child("角色进度基本一致"),
+        );
+    } else {
+        if let Some(d) = delta.level_delta {
+            let text = format_signed_i64(d);
+            summary_parts.push(format!("等级 {text}"));
+            pills = pills.child(delta_pill(
+                "等级",
+                text,
+                delta_tone_for_progress(d),
+                is_regression,
+                p,
+                compact,
+            ));
+        }
+        if let Some(d) = delta.playtime_delta_secs {
+            let text = format_signed_playtime(d);
+            summary_parts.push(format!("时长 {text}"));
+            pills = pills.child(delta_pill(
+                "时长",
+                text,
+                delta_tone_for_progress(d),
+                is_regression,
+                p,
+                compact,
+            ));
+        }
+        if let Some(d) = delta.runes_delta {
+            let text = format_signed_i64(d);
+            summary_parts.push(format!("卢恩 {text}"));
+            pills = pills.child(delta_pill(
+                "卢恩",
+                text,
+                delta_tone_for_progress(d),
+                is_regression,
+                p,
+                compact,
+            ));
+        }
+        if let Some(d) = delta.death_delta {
+            let text = format_signed_i64(d);
+            summary_parts.push(format!("死亡 {text}"));
+            pills = pills.child(delta_pill(
+                "死亡",
+                text,
+                DeltaPillTone::Neutral,
+                is_regression,
+                p,
+                compact,
+            ));
+        }
+        if delta.location_changed {
+            summary_parts.push("地点变化".to_string());
+            pills = pills.child(delta_pill(
+                "地点",
+                "地点变化".to_string(),
+                DeltaPillTone::Highlight,
+                is_regression,
+                p,
+                compact,
+            ));
+        }
+    }
+
+    let header: Div = if is_regression {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .w_full()
+            .child(widgets::icon_el(IconName::TriangleAlert, 13., p.gold))
+            .child(
+                div()
+                    .text_size(px(if compact { 11. } else { 11.5 }))
+                    .line_height(px(if compact { 16. } else { 17. }))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.gold)
+                    .child("注意：将回退部分进度"),
+            )
+    } else {
+        div()
+            .w_full()
+            .text_size(px(if compact { 10.5 } else { 11. }))
+            .line_height(px(if compact { 15. } else { 16. }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(p.text2)
+            .child("进度变化对比")
+    };
+
+    Some(
+        div()
+            .id("confirm-delta")
+            .role(Role::Group)
+            .aria_label(format!("进度变化对比：{}", summary_parts.join("，")))
+            .flex()
+            .flex_col()
+            .gap(px(if compact { 5. } else { 7. }))
+            .w_full()
+            .mb(px(if compact { 8. } else { 10. }))
+            .px(px(if compact { 10. } else { 11. }))
+            .py(px(if compact { 7. } else { 9. }))
+            .rounded(px(10.))
+            .bg(card_bg)
+            .border_1()
+            .border_color(card_border)
+            .child(header)
+            .child(pills),
+    )
+}
+
 fn render_confirm(
     app: &mut GraceApp,
     window: &mut Window,
@@ -1654,6 +1886,16 @@ fn render_confirm(
                 .aria_label(format!("重建目标：{target_desc}"));
         }
         body = body.child(compare);
+
+        // B7-5: Structured progress delta highlights (skipped in rebuild mode
+        // or when the live save could not be read / parsed).
+        if !rebuild
+            && preview.is_some_and(|pv| !pv.is_rebuild)
+            && let Some(delta) = cs.delta()
+            && let Some(delta_card) = restore_delta_block(delta, p, compact)
+        {
+            body = body.child(delta_card);
+        }
 
         // Degraded current-save comparison (US-28): only the target row above
         // is real; say what will happen and keep the confirm button available.

@@ -2709,6 +2709,7 @@ impl GraceApp {
     pub fn act_open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.open_settings() {
             self.sync_game_path_input(window, cx);
+            self.start_storage_stats_load(cx);
             self.focus_later(FocusAfter::SettingsToggle, cx);
             self.after_change(window, cx);
             cx.notify();
@@ -3669,6 +3670,108 @@ impl GraceApp {
                     }
                     GameLaunchFinish::Ignored => {}
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------------
+    // Batch 7 (B7-5) — Settings storage usage stats & manual cleanup
+    // ------------------------------------------------------------------
+
+    /// Kick off an async read-only `storage_stats` query for the open Settings
+    /// modal without blocking the GPUI UI thread.
+    pub fn start_storage_stats_load(&mut self, cx: &mut Context<Self>) {
+        let Some(token) = self.model.begin_storage_stats() else {
+            return;
+        };
+        let svc = self.model.service().clone();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { svc.storage_stats() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Err(err) = &result {
+                    desktop::logging::log("storage.stats.err", &err.message);
+                }
+                this.model.finish_storage_stats(token, result);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Open the vault root directory (`index.db`, `blobs/`, `thumbs/`) in
+    /// Windows Explorer.
+    pub fn act_open_vault_location(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let vault_dir = self.model.service().vault_dir();
+        match b5_platform::open_folder(&vault_dir) {
+            Ok(()) => {
+                desktop::logging::log(
+                    "vault.open_location",
+                    &format!("path={}", vault_dir.display()),
+                );
+                let text = format!("已打开保险库目录：{}", vault_dir.display());
+                self.model.show_notice(text.clone(), ToastTone::Info);
+                self.announce(text);
+            }
+            Err(err) => {
+                desktop::logging::log(
+                    "vault.open_location.err",
+                    &format!("path={} err={err}", vault_dir.display()),
+                );
+                let text = format!("无法打开保险库目录：{err}");
+                self.model.state.last_error = Some(err);
+                self.model.show_notice(text.clone(), ToastTone::Error);
+                self.announce(text);
+            }
+        }
+        self.after_change(window, cx);
+        cx.notify();
+    }
+
+    /// Trigger an immediate expired recycle-bin cleanup (>30 days) on the
+    /// background executor, then refresh the displayed Settings storage stats.
+    pub fn act_cleanup_expired_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.is_busy()
+            || self
+                .model
+                .state
+                .settings_modal
+                .as_ref()
+                .is_none_or(|m| m.busy || m.storage_stats_loading)
+        {
+            return;
+        }
+        // Mark stats as loading so the cleanup button stays disabled while
+        // the background sweep is running (preventing duplicate concurrent runs).
+        let _ = self.model.begin_storage_stats();
+        let svc = self.model.service().clone();
+        self.after_change(window, cx);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { svc.cleanup_expired() })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                match &result {
+                    Ok(purged) => desktop::logging::log(
+                        "storage.cleanup_expired.ok",
+                        &format!("purged={purged}"),
+                    ),
+                    Err(err) => {
+                        desktop::logging::log("storage.cleanup_expired.err", &err.message);
+                    }
+                }
+                let _ = this.model.finish_manual_cleanup(result);
+                if let Some(toast) = this.model.state.toast.as_ref() {
+                    this.announce(toast.text.clone());
+                }
+                this.start_storage_stats_load(cx);
+                this.after_change(window, cx);
                 cx.notify();
             });
         })

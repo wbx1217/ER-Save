@@ -777,6 +777,14 @@ impl AppService {
             .storage_stats()
             .map_err(|e| map_storage(e, "读取保险库存储统计失败"))
     }
+
+    /// Root directory of the vault (`index.db`, `blobs/`, `thumbs/`).
+    ///
+    /// Strictly read-only: never modifies SQLite, never bumps `state_version`,
+    /// and emits no events.
+    pub fn vault_dir(&self) -> PathBuf {
+        lock_inner(&self.inner).config.vault_dir.clone()
+    }
 }
 
 // ---------------------------------------------------------------------------

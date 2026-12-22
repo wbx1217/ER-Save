@@ -191,6 +191,7 @@ fn storage_stats_tracks_counts_blobs_thumbs_restore_points_deletes_and_purges() 
     // 1. Fresh empty vault: read-only, no state_version bump or events.
     let sv0 = sb.svc().state_version();
     let _ = sb.svc().drain_events();
+    assert_eq!(sb.svc().vault_dir(), sb.vault_dir);
     let s0 = sb.svc().storage_stats().expect("empty stats");
     assert_eq!(s0.active_count, 0);
     assert_eq!(s0.recycle_count, 0);

@@ -16,7 +16,8 @@ use gracevault_app::theme::{FONT_MONO, FONT_NUM, Palette};
 use gracevault_app::model::{
     close_choice_label, close_confirm_body, close_confirm_title, close_remember_label,
     CloseChoice, CloseConfirmState, ExportConfirmModal, HotkeyField, JournalModal,
-    LightboxState, PurgeConfirm, SettingsModal, SettingsPreview, CLOSE_BEHAVIOR_CHOICES,
+    LightboxState, PurgeConfirm, SettingsModal, SettingsPreview, VaultStorageStats,
+    CLOSE_BEHAVIOR_CHOICES,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
@@ -774,6 +775,412 @@ fn render_settings(
 
 fn settings_busy(app: &GraceApp, modal: &SettingsModal) -> bool {
     modal.busy || app.model.is_busy()
+}
+
+fn storage_breakdown_item(label: &'static str, value: String, p: &Palette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(
+            div()
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .text_color(p.text3)
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(FONT_NUM)
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text2)
+                .whitespace_nowrap()
+                .child(value),
+        )
+}
+
+fn render_storage_metrics(stats: &VaultStorageStats, p: &Palette) -> Div {
+    let total_disk = format_bytes(stats.total_disk_bytes());
+    let raw_total = format_bytes(stats.raw_total_bytes);
+    let savings = stats.savings_percent();
+    let recycle_note = if stats.restore_point_count > 0 {
+        format!(
+            "回收站 {} 项 · 含 {} 个活跃还原点",
+            stats.recycle_count, stats.restore_point_count
+        )
+    } else {
+        format!("回收站 {} 项 · 无活跃还原点", stats.recycle_count)
+    };
+
+    let mut disk_sub = div()
+        .flex()
+        .items_center()
+        .flex_wrap()
+        .gap(px(5.))
+        .w_full();
+    if stats.raw_total_bytes > 0 {
+        disk_sub = disk_sub.child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .text_color(p.text3)
+                .child(format!("原始 {raw_total}")),
+        );
+        if savings > 0 {
+            disk_sub = disk_sub.child(
+                div()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(p.success_soft)
+                    .border_1()
+                    .border_color(p.success_border)
+                    .font_family(FONT_NUM)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.success)
+                    .whitespace_nowrap()
+                    .child(format!("节省 {savings}%")),
+            );
+        } else {
+            disk_sub = disk_sub.child(
+                div()
+                    .font_family(FONT_NUM)
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(p.text3)
+                    .child("节省 0%"),
+            );
+        }
+    } else {
+        disk_sub = disk_sub.child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .text_color(p.text3)
+                .child("暂无快照数据"),
+        );
+    }
+
+    let disk_tile = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .flex_1()
+        .min_w(px(0.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .text_color(p.text3)
+                .child("实际磁盘占用"),
+        )
+        .child(
+            div()
+                .font_family(FONT_NUM)
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child(total_disk),
+        )
+        .child(disk_sub);
+
+    let count_tile = div()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .flex_1()
+        .min_w(px(0.))
+        .px(px(10.))
+        .py(px(8.))
+        .rounded(px(8.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .text_color(p.text3)
+                .child("快照与回收站"),
+        )
+        .child(
+            div()
+                .font_family(FONT_NUM)
+                .text_size(px(15.))
+                .line_height(px(20.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(p.text)
+                .child(format!("活跃 {} 条", stats.active_count)),
+        )
+        .child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .text_color(p.text3)
+                .whitespace_normal()
+                .child(recycle_note),
+        );
+
+    let breakdown = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(px(12.))
+        .gap_y(px(4.))
+        .w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .child(storage_breakdown_item(
+            "压缩后快照",
+            format_bytes(stats.stored_blob_bytes),
+            p,
+        ))
+        .child(storage_breakdown_item(
+            "缩略图",
+            format_bytes(stats.thumb_bytes),
+            p,
+        ))
+        .child(storage_breakdown_item(
+            "索引",
+            format_bytes(stats.index_bytes),
+            p,
+        ));
+
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .items_stretch()
+                .gap(px(6.))
+                .w_full()
+                .child(disk_tile)
+                .child(count_tile),
+        )
+        .child(breakdown)
+}
+
+fn render_storage_card(
+    cx: &mut Context<GraceApp>,
+    p: &Palette,
+    modal: &SettingsModal,
+    locked: bool,
+    row_btn_h: f32,
+) -> Stateful<Div> {
+    let mut head = div()
+        .flex()
+        .items_start()
+        .justify_between()
+        .gap(px(10.))
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child("存储空间占用"),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .line_height(px(16.5))
+                        .text_color(p.text3)
+                        .whitespace_normal()
+                        .child("只读统计保险库内所有档案的快照、缩略图与索引占用，不影响存档与启动速度。"),
+                ),
+        );
+
+    if modal.storage_stats_loading && modal.storage_stats.is_some() {
+        head = head.child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .flex_shrink_0()
+                .pt(px(2.))
+                .child(widgets::icon_el(IconName::LoaderCircle, 12., p.text3))
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(p.text3)
+                        .child("刷新中…"),
+                ),
+        );
+    }
+
+    let mut card = div()
+        .id("settings-storage")
+        .role(Role::Group)
+        .aria_label("存储空间占用")
+        .flex()
+        .flex_col()
+        .gap(px(8.))
+        .w_full()
+        .px(px(12.))
+        .py(px(10.))
+        .rounded(px(10.))
+        .bg(p.surface2)
+        .border_1()
+        .border_color(p.line)
+        .child(head);
+
+    if let Some(stats) = modal.storage_stats.as_ref() {
+        card = card.child(render_storage_metrics(stats, p));
+    } else if modal.storage_stats_loading {
+        card = card.child(
+            div()
+                .id("settings-storage-loading")
+                .role(Role::Status)
+                .aria_label("正在统计保险库空间")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .w_full()
+                .px(px(10.))
+                .py(px(9.))
+                .rounded(px(8.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.line)
+                .child(widgets::icon_el(IconName::LoaderCircle, 13., p.text3))
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(17.))
+                        .text_color(p.text2)
+                        .child("正在统计保险库空间…"),
+                ),
+        );
+    }
+
+    if let Some(err) = modal.storage_stats_error.as_ref() {
+        let retry_enabled = !locked && !modal.storage_stats_loading;
+        let retry = widgets::button(
+            "settings-storage-retry",
+            "重试",
+            Some(IconName::RotateCcw),
+            ButtonVariant::Quiet,
+            p,
+            row_btn_h,
+            retry_enabled,
+            cx.listener(|this, _, _, cx| {
+                this.start_storage_stats_load(cx);
+                cx.notify();
+            }),
+        )
+        .focusable()
+        .tab_stop(retry_enabled)
+        .a11y_disabled(!retry_enabled);
+        card = card.child(
+            div()
+                .id("settings-storage-error")
+                .role(Role::Alert)
+                .aria_label(format!("读取存储统计失败：{err}"))
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .w_full()
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(8.))
+                .bg(p.danger_soft)
+                .border_1()
+                .border_color(p.danger_border)
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(px(6.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .mt(px(2.))
+                                .child(widgets::icon_el(IconName::CircleAlert, 13., p.danger)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .text_size(px(11.5))
+                                .line_height(px(17.))
+                                .text_color(p.danger)
+                                .whitespace_normal()
+                                .child(err.clone()),
+                        ),
+                )
+                .child(retry),
+        );
+    }
+
+    let open_vault = widgets::button(
+        "settings-open-vault",
+        "打开保险库目录",
+        Some(IconName::FolderOpen),
+        ButtonVariant::Quiet,
+        p,
+        row_btn_h,
+        !locked,
+        cx.listener(|this, _, window, cx| this.act_open_vault_location(window, cx)),
+    )
+    .focusable()
+    .tab_stop(!locked)
+    .a11y_disabled(locked);
+
+    let cleanup_enabled = !locked && !modal.storage_stats_loading;
+    let cleanup = widgets::button(
+        "settings-cleanup-expired",
+        "清理过期回收站",
+        Some(IconName::Trash),
+        ButtonVariant::Quiet,
+        p,
+        row_btn_h,
+        cleanup_enabled,
+        cx.listener(|this, _, window, cx| this.act_cleanup_expired_now(window, cx)),
+    )
+    .focusable()
+    .tab_stop(cleanup_enabled)
+    .a11y_disabled(!cleanup_enabled);
+
+    card.child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .flex_wrap()
+            .w_full()
+            .child(open_vault)
+            .child(cleanup),
+    )
 }
 
 fn render_settings_dialog(
@@ -1596,6 +2003,8 @@ fn render_settings_dialog(
                 .child(game_clear),
         );
 
+    let storage_block = render_storage_card(cx, p, modal, locked, row_btn_h);
+
     let mut col = div()
         .flex()
         .flex_col()
@@ -1606,7 +2015,8 @@ fn render_settings_dialog(
         .child(close_block)
         .child(autostart_card)
         .child(hotkey_block)
-        .child(game_path_block);
+        .child(game_path_block)
+        .child(storage_block);
 
     // Save / OS-apply errors stay pinned above the footer (outside the scroll
     // area) so a failure is visible even when the long v2 form is scrolled to
@@ -1776,7 +2186,7 @@ fn render_settings_dialog(
         .id("settings-dialog")
         .role(Role::Dialog)
         .aria_label("设置")
-        .aria_description("自动备份开关、间隔、最多保留、提示音、关闭行为、开机自启、四个全局快捷键、游戏启动路径与快捷键帮助；只读练 Boss 在档案卡菜单中即时设置。")
+        .aria_description("自动备份开关、间隔、最多保留、提示音、关闭行为、开机自启、四个全局快捷键、游戏启动路径、存储空间占用与快捷键帮助；只读练 Boss 在档案卡菜单中即时设置。")
         .flex()
         .flex_col()
         .gap(px(if compact { 10. } else { 14. }))
