@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = [
+    "gracevault-core",
+    "gracevault-app",
+]
+default-members = ["gracevault-app"]
+
+[profile.dev]
+opt-level = 1
+debug = 1
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# MSVC 14.44 + long workspace paths can fail C debug-record generation (D8050)
+# for bundled SQLite/Zstd C sources. Keep Rust debug info while compiling C
+# dependencies without /Z7; this is a toolchain workaround, not a product choice.
+[profile.dev.package.libsqlite3-sys]
+debug = false
+
+[profile.dev.package.zstd-sys]
+debug = false
