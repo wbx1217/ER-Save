@@ -679,6 +679,45 @@ pub struct PurgeOutcome {
     pub warning: Option<String>,
 }
 
+/// Read-only summary of vault snapshot counts and on-disk storage consumption.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStorageStats {
+    /// Active non-deleted, non-`pre_restore` snapshots across all profiles.
+    pub active_count: u64,
+    /// Deleted snapshots sitting in the recycle bin (`deleted = 1`).
+    pub recycle_count: u64,
+    /// Active pinned restore points (`deleted = 0 AND category = 'pre_restore'`).
+    pub restore_point_count: u64,
+    /// Sum of logical uncompressed `raw_size` across all snapshot rows in the vault.
+    pub raw_total_bytes: u64,
+    /// Actual disk bytes occupied by files in `blobs/`.
+    pub stored_blob_bytes: u64,
+    /// Actual disk bytes occupied by files in `thumbs/`.
+    pub thumb_bytes: u64,
+    /// Actual disk bytes occupied by `index.db` (plus active WAL/SHM sidecars if present).
+    pub index_bytes: u64,
+}
+
+impl VaultStorageStats {
+    /// Total actual disk usage across blobs, thumbnails, and the SQLite index.
+    pub fn total_disk_bytes(&self) -> u64 {
+        self.stored_blob_bytes
+            .saturating_add(self.thumb_bytes)
+            .saturating_add(self.index_bytes)
+    }
+
+    /// Percentage of raw snapshot bytes saved by blob compression/deduplication (`0..=100`).
+    /// Returns `0` when `raw_total_bytes == 0` or `stored_blob_bytes >= raw_total_bytes`.
+    pub fn savings_percent(&self) -> u8 {
+        if self.raw_total_bytes == 0 || self.stored_blob_bytes >= self.raw_total_bytes {
+            return 0;
+        }
+        let saved = self.raw_total_bytes - self.stored_blob_bytes;
+        ((saved as u128 * 100) / self.raw_total_bytes as u128).min(100) as u8
+    }
+}
+
 /// Outcome of `gc_orphan_blobs`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -3774,6 +3813,49 @@ impl Vault {
         let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
     }
 
+    /// Read-only storage statistics across the entire vault: SQLite snapshot
+    /// counts + logical raw total, combined with actual on-disk file sizes in
+    /// `blobs/`, `thumbs/`, and `index.db` (with WAL/SHM sidecars if present).
+    ///
+    /// Gracefully treats missing directories or files as `0` bytes. Never
+    /// mutates the database or any vault counters.
+    pub fn storage_stats(&self) -> Result<VaultStorageStats> {
+        let (active_count, recycle_count, restore_point_count, raw_total_bytes): (
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = self.conn.query_row(
+            "SELECT
+                 COALESCE(SUM(CASE WHEN deleted = 0 AND category != 'pre_restore' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN deleted = 1 THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(CASE WHEN deleted = 0 AND category = 'pre_restore' THEN 1 ELSE 0 END), 0),
+                 COALESCE(SUM(raw_size), 0)
+             FROM snapshots",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+
+        let stored_blob_bytes = dir_file_bytes(&self.blobs_dir());
+        let thumb_bytes = dir_file_bytes(&self.thumbs_dir());
+        let index_bytes: u64 = ["index.db", "index.db-wal", "index.db-shm"]
+            .iter()
+            .filter_map(|f| fs::metadata(self.root.join(f)).ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .fold(0u64, u64::saturating_add);
+
+        Ok(VaultStorageStats {
+            active_count: active_count.max(0) as u64,
+            recycle_count: recycle_count.max(0) as u64,
+            restore_point_count: restore_point_count.max(0) as u64,
+            raw_total_bytes: raw_total_bytes.max(0) as u64,
+            stored_blob_bytes,
+            thumb_bytes,
+            index_bytes,
+        })
+    }
+
     /// Total actual disk usage in bytes: every blob row (including those only
     /// referenced by deleted rows / recycle bin), every thumbnail, and the
     /// SQLite files. Deleted rows are deliberately included so the number never
@@ -3801,6 +3883,20 @@ impl Vault {
             .sum();
         blob_bytes.max(0) as u64 + thumb_bytes.max(0) as u64 + db_bytes
     }
+}
+
+/// Sum lengths of regular files directly inside `dir`; returns `0` if the
+/// directory is missing or unreadable.
+fn dir_file_bytes(dir: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.metadata().ok())
+        .filter(|m| m.is_file())
+        .map(|m| m.len())
+        .fold(0u64, u64::saturating_add)
 }
 
 #[cfg(test)]

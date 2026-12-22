@@ -36,6 +36,7 @@ pub use b5::{resolve_launch_target_with, ExportOutcome, SaveLocation, SnapshotDe
 pub use restore::is_restore_target;
 pub use auto_backup::AutoSnapshotOutcome;
 pub use crate::auto_backup::{AutoAction, AutoBackupKind, AutoStatus};
+pub use crate::storage::VaultStorageStats;
 
 use crate::clock::{Clock, SystemClock};
 use crate::elden::{self, SaveProfile};
@@ -155,7 +156,65 @@ pub struct CurrentSavePreview {
     pub char_level: Option<u32>,
     pub playtime_secs: Option<u32>,
     pub location_name: Option<String>,
+    pub runes: Option<u32>,
+    pub death_count: Option<u32>,
     pub modified_at: u64,
+}
+
+/// Progress difference (`target - current`) shown on the restore confirmation page.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreDelta {
+    /// Target character level minus current live save level (negative = rollback).
+    pub level_delta: Option<i64>,
+    /// Target playtime minus current live save playtime in seconds (negative = rollback).
+    pub playtime_delta_secs: Option<i64>,
+    /// Target runes minus current live save runes.
+    pub runes_delta: Option<i64>,
+    /// Target death count minus current live save death count.
+    pub death_delta: Option<i64>,
+    /// True when both sides have a non-empty parsed location and they differ.
+    pub location_changed: bool,
+    /// True when restoring rolls back character level (`level_delta < 0`) or
+    /// playtime (`playtime_delta_secs < 0`).
+    pub is_regression: bool,
+}
+
+impl RestoreDelta {
+    /// Compute the pure `target - current` delta from parsed summary fields.
+    pub fn compute(
+        target_level: Option<u32>,
+        target_playtime_secs: Option<u32>,
+        target_runes: Option<u32>,
+        target_deaths: Option<u32>,
+        target_location: Option<&str>,
+        current: &CurrentSavePreview,
+    ) -> Self {
+        let diff_u32 = |t: Option<u32>, c: Option<u32>| -> Option<i64> {
+            match (t, c) {
+                (Some(tv), Some(cv)) => Some(i64::from(tv) - i64::from(cv)),
+                _ => None,
+            }
+        };
+        let level_delta = diff_u32(target_level, current.char_level);
+        let playtime_delta_secs = diff_u32(target_playtime_secs, current.playtime_secs);
+        let runes_delta = diff_u32(target_runes, current.runes);
+        let death_delta = diff_u32(target_deaths, current.death_count);
+        let location_changed = match (target_location, current.location_name.as_deref()) {
+            (Some(t), Some(c)) => !t.is_empty() && !c.is_empty() && t != c,
+            _ => false,
+        };
+        let is_regression = matches!(level_delta, Some(d) if d < 0)
+            || matches!(playtime_delta_secs, Some(d) if d < 0);
+        Self {
+            level_delta,
+            playtime_delta_secs,
+            runes_delta,
+            death_delta,
+            location_changed,
+            is_regression,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +230,9 @@ pub struct RestorePreview {
     /// display: a restore attempt re-reads and aborts if the current save is
     /// still unreadable/empty (before creating any restore point).
     pub current_error: Option<String>,
+    /// Structured progress difference (`target - current`), or `None` when
+    /// rebuilding a missing save or when the live save could not be read.
+    pub delta: Option<RestoreDelta>,
     pub state_version: u64,
 }
 
@@ -702,6 +764,18 @@ impl AppService {
             .vault
             .get_thumbnail_bytes(snapshot_id)
             .map_err(|e| map_storage(e, "读取缩略图失败"))
+    }
+
+    /// Read-only storage usage statistics for the entire vault.
+    ///
+    /// Strictly read-only: never modifies SQLite, never bumps `state_version`,
+    /// and emits no events.
+    pub fn storage_stats(&self) -> Result<VaultStorageStats, ServiceError> {
+        let inner = lock_inner(&self.inner);
+        inner
+            .vault
+            .storage_stats()
+            .map_err(|e| map_storage(e, "读取保险库存储统计失败"))
     }
 }
 

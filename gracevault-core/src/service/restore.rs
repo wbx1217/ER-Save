@@ -21,8 +21,8 @@ use super::{
     auto_cleanup_expired, canonical_profile_key, is_commit_uncertain, key_label, lock_inner,
     map_storage, restore_error_default_not_written, same_profile_key, settle_auto_cleanup,
     target_path_for, uncertain_cause, validate_profile_key, AppService, CurrentSavePreview,
-    ErrorKind, Inner, ProfileKey, RestoreConfirm, RestoreOutcome, RestorePreview, ServiceError,
-    ServiceEvent,
+    ErrorKind, Inner, ProfileKey, RestoreConfirm, RestoreDelta, RestoreOutcome, RestorePreview,
+    ServiceError, ServiceEvent,
 };
 
 impl AppService {
@@ -93,8 +93,9 @@ fn preview_current_save(
                 );
             }
             // Metadata parse failures only affect the comparison, never the
-            // restore decision; `parse_sl2_metadata` degrades to empty fields.
-            let meta = elden::parse_sl2_metadata(&bytes);
+            // restore decision; non-BND4 / unparseable saves degrade to `None` fields.
+            let (chars, _) = elden::parse_all_characters_with_deleted(&bytes);
+            let primary = chars.first();
             let modified_at = std::fs::metadata(path)
                 .ok()
                 .and_then(|m| m.modified().ok())
@@ -103,10 +104,18 @@ fn preview_current_save(
                 .unwrap_or(0);
             (
                 Some(CurrentSavePreview {
-                    char_name: meta.char_name,
-                    char_level: meta.char_level,
-                    playtime_secs: meta.playtime_secs,
-                    location_name: meta.location_name,
+                    char_name: primary.map(|c| c.name.clone()),
+                    char_level: primary.map(|c| c.level),
+                    playtime_secs: primary.map(|c| c.playtime_secs),
+                    location_name: primary.and_then(|c| {
+                        if c.location_name.is_empty() {
+                            None
+                        } else {
+                            Some(c.location_name.clone())
+                        }
+                    }),
+                    runes: primary.and_then(|c| c.runes),
+                    death_count: primary.and_then(|c| c.death_count),
                     modified_at,
                 }),
                 None,
@@ -166,6 +175,39 @@ fn preview_restore_locked(
         (None, None)
     };
 
+    let delta = if target_exists {
+        current.as_ref().map(|cur| {
+            let (target_runes, target_deaths) =
+                if cur.runes.is_some() || cur.death_count.is_some() {
+                    inner
+                        .vault
+                        .read_snapshot_bytes(target_id)
+                        .ok()
+                        .map(|(_, _, bytes)| {
+                            let (chars, _) = elden::parse_all_characters_with_deleted(&bytes);
+                            let p = chars.first();
+                            (
+                                p.and_then(|c| c.runes),
+                                p.and_then(|c| c.death_count),
+                            )
+                        })
+                        .unwrap_or((None, None))
+                } else {
+                    (None, None)
+                };
+            RestoreDelta::compute(
+                target.char_level,
+                target.playtime_secs,
+                target_runes,
+                target_deaths,
+                target.location_name.as_deref(),
+                cur,
+            )
+        })
+    } else {
+        None
+    };
+
     Ok(RestorePreview {
         target_is_restore_point: target.category == "pre_restore",
         is_rebuild: !target_exists,
@@ -174,6 +216,7 @@ fn preview_restore_locked(
         existing_restore_point,
         current,
         current_error,
+        delta,
         state_version: inner.state_version,
     })
 }
