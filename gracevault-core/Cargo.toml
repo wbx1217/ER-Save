@@ -1,0 +1,27 @@
+[package]
+name = "gracevault-core"
+version = "0.2.0"
+edition = "2021"
+description = "GraceVault shared core: storage, recovery, migration, AppService and pure view model (headless, sandboxed tests)"
+publish = false
+
+[lib]
+name = "gracevault_core"
+path = "src/lib.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.43", features = ["bundled"] }
+zstd-safe = { version = "8", features = ["std", "arrays", "experimental"] }
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+thiserror = "2"
+dirs = "7"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.56"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
