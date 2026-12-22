@@ -1360,6 +1360,43 @@ fn worker_helpers_attempts_retry_and_single_failure_notification() {
 }
 
 #[test]
+fn apply_background_profiles_skips_idle_ticks_and_applies_real_changes() {
+    let mut h = Harness::with_profile("bg-profile-diff");
+    let rev0 = h.m().state.revision;
+
+    // Identical scan from background worker must not bump revision or trigger redraw.
+    let profiles = h.m().service().refresh_profiles();
+    let active = h.m().service().active_profile();
+    assert!(
+        !h.mm().apply_background_profiles(profiles, active),
+        "unchanged background scan should report false"
+    );
+    assert_eq!(h.m().state.revision, rev0);
+
+    // Toggle read-only on disk via service, then feed the new background scan.
+    let key = h.m().active_key().expect("active key");
+    h.m()
+        .service()
+        .set_profile_readonly(&key, true)
+        .expect("set readonly");
+    let profiles2 = h.m().service().refresh_profiles();
+    let active2 = h.m().service().active_profile();
+    assert!(
+        h.mm().apply_background_profiles(profiles2, active2),
+        "readonly state change must be applied and reported"
+    );
+    assert!(h.m().state.revision > rev0);
+    assert!(
+        h.m()
+            .state
+            .active_profile
+            .as_ref()
+            .expect("active")
+            .is_readonly
+    );
+}
+
+#[test]
 fn save_refreshes_readonly_attribute_from_disk() {
     let mut h = Harness::with_profile("readonly-after-save");
     let path = h.save_path(&Harness::key());

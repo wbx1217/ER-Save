@@ -9,13 +9,13 @@ pub mod topbar;
 pub mod widgets;
 
 use crate::app::GraceApp;
-use crate::theme::{FONT_MONO, FONT_UI, Palette};
 use gracevault_app::model::{BannerTone, ToastTone, ViewKind};
+use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
 use gpui_kit::base::FocusTrapElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
+pub(crate) fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
     let color: Hsla = color.into();
     vec![BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.))]
 }

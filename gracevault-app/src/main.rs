@@ -2,18 +2,19 @@
 
 mod app;
 mod hud;
-mod platform;
-mod theme;
 mod ui;
 
 use app::{DesktopRuntime, GraceApp};
-use gracevault_app::model::{AppModel, ServiceConfig};
-use gracevault_core::clock::SystemClock;
-use gracevault_app::desktop;
 use gpui_kit::*;
-use std::path::PathBuf;
+use gracevault_app::assets::AppAssets;
+use gracevault_app::desktop;
+use gracevault_app::model::{AppModel, ServiceConfig};
+use gracevault_app::platform;
+use gracevault_app::theme::ThemeChoice;
+use gracevault_core::clock::SystemClock;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use crate::theme::ThemeChoice;
+use std::time::Instant;
 
 fn arg_value(args: &[String], key: &str) -> Option<String> {
     args.iter()
@@ -32,7 +33,43 @@ fn parse_size(raw: &str) -> Option<(f32, f32)> {
     }
 }
 
+/// Install a production panic hook so unhandled panics in `windows_subsystem =
+/// "windows"` builds always leave a redacted crash entry in the local log and
+/// show a user-readable error dialog instead of disappearing silently.
+fn install_panic_hook(log_dir: &Path) {
+    let log_hint = desktop::logging::log_path()
+        .unwrap_or_else(|| desktop::logging::log_file_path(log_dir));
+    std::panic::set_hook(Box::new(move |info| {
+        if platform::is_panic_hook_suppressed() {
+            return;
+        }
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            (*s).to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "non-string panic payload".to_string()
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "unknown".to_string());
+        let sanitized = desktop::logging::sanitize_text(&payload, 512);
+        let summary = format!("location={location} message={sanitized}");
+        eprintln!("[gracevault] panic: {summary}");
+        desktop::logging::log("panic", &summary);
+        desktop::logging::shutdown();
+
+        let body = format!(
+            "法环存档助手遇到意外错误并即将退出：\n{sanitized}\n\n位置：{location}\n日志：{}\n\n你的存档与保险库数据已受事务保护；可查看日志文件排查原因。",
+            log_hint.display()
+        );
+        platform::fatal_message("法环存档助手 · 意外错误", &body);
+    }));
+}
+
 fn main() {
+    let started_at = Instant::now();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (default_vault, default_saves) = platform::default_paths();
     let vault_dir = arg_value(&args, "--vault-dir")
@@ -52,23 +89,21 @@ fn main() {
                 .join("GraceVault")
                 .join("logs")
         });
-    // US-68: production value name is `GraceVault`; tests/evidence always pass
-    // a dedicated `--autostart-value GraceVaultB4Test-*` (never touch the real
-    // value in tests).
+    // US-68: production value name is `GraceVault`; CLI `--autostart-value`
+    // stays available in release for safe isolated sandbox runs, while the
+    // `GV_AUTOSTART_VALUE` / `GV_TRAY_AUTOSAVE` env hooks are gated behind
+    // debug or `--features test-hooks`.
     let autostart_value = arg_value(&args, "--autostart-value")
-        .or_else(|| std::env::var("GV_AUTOSTART_VALUE").ok())
+        .or_else(|| platform::test_hook_env("GV_AUTOSTART_VALUE"))
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| desktop::autostart::DEFAULT_VALUE_NAME.to_string());
-    let tray_autosave = std::env::var("GV_TRAY_AUTOSAVE")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| {
-            if autostart_value == desktop::autostart::DEFAULT_VALUE_NAME {
-                desktop::tray::TRAY_AUTOSAVE_NAME.to_string()
-            } else {
-                desktop::tray::TRAY_TEST_AUTOSAVE_NAME.to_string()
-            }
-        });
+    let tray_autosave = platform::test_hook_env("GV_TRAY_AUTOSAVE").unwrap_or_else(|| {
+        if autostart_value == desktop::autostart::DEFAULT_VALUE_NAME {
+            desktop::tray::TRAY_AUTOSAVE_NAME.to_string()
+        } else {
+            desktop::tray::TRAY_TEST_AUTOSAVE_NAME.to_string()
+        }
+    });
 
     // B4 single instance FIRST: before opening the vault, any window, tray or
     // hotkey. A second process only signals the wake event and exits 0.
@@ -80,6 +115,7 @@ fn main() {
             return;
         }
     };
+    let single_instance_ms = started_at.elapsed().as_millis();
 
     let mut startup_warnings: Vec<String> = Vec::new();
     match desktop::logging::init(&log_dir, env!("CARGO_PKG_VERSION")) {
@@ -99,9 +135,12 @@ fn main() {
         ),
         Err(err) => {
             eprintln!("[gracevault] logging unavailable: {err}");
-            startup_warnings.push(format!("本地日志文件不可用：{err}（应用仍可使用；错误不会写入日志）"));
+            startup_warnings.push(format!(
+                "本地日志文件不可用：{err}（应用仍可使用；错误不会写入日志）"
+            ));
         }
     }
+    install_panic_hook(&log_dir);
 
     let theme_override = arg_value(&args, "--theme")
         .or_else(|| std::env::var("GV_THEME").ok())
@@ -146,6 +185,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let model_open_ms = started_at.elapsed().as_millis();
 
     // US-68: at startup the real HKCU Run value is the source of truth; sync
     // the persisted auto_start echo when it differs, and keep a persistent
@@ -167,7 +207,8 @@ fn main() {
                         startup_warnings.push(msg);
                     }
                     Err(err) => {
-                        let msg = format!("开机自启状态与设置不一致，且同步失败：{}", err.message);
+                        let msg =
+                            format!("开机自启状态与设置不一致，且同步失败：{}", err.message);
                         desktop::logging::log("autostart.readback.sync.err", &err.message);
                         startup_warnings.push(msg);
                     }
@@ -181,15 +222,18 @@ fn main() {
             }
         }
         Err(err) => {
-            let msg = format!("无法读取开机自启状态：{err}；当前按已保存设置显示，保存时会再次尝试。");
+            let msg = format!(
+                "无法读取开机自启状态：{err}；当前按已保存设置显示，保存时会再次尝试。"
+            );
             desktop::logging::log("autostart.readback.err", &err);
             startup_warnings.push(msg);
         }
     }
     let exe_path = desktop::autostart::current_exe_for_autostart().ok();
+    let pre_gpui_ms = started_at.elapsed().as_millis();
 
     eprintln!(
-        "[gracevault] B2 app starting: vault={} saves={} theme={:?} size={}x{} client={}x{} reduce_motion={}",
+        "[gracevault] app starting: vault={} saves={} theme={:?} size={}x{} client={}x{} reduce_motion={} pre_gpui_ms={}",
         vault_dir.display(),
         save_root.display(),
         theme_override,
@@ -197,93 +241,19 @@ fn main() {
         outer_h,
         client_w,
         client_h,
-        reduce_motion
+        reduce_motion,
+        pre_gpui_ms
     );
 
     application()
-        .with_assets(gpui_kit::assets::AllAssets)
+        .with_assets(AppAssets)
         .run(move |cx| {
+            let gpui_enter_ms = started_at.elapsed().as_millis();
             init(cx);
             hud::init(cx);
             cx.set_reduce_motion(reduce_motion);
-            // B4 shell integrations: created on the GPUI foreground thread
-            // (which owns the Win32 message loop). Failures are non-fatal and
-            // become persistent startup warnings (US-77).
-            let hotkey_specs = match desktop::hotkeys::specs_from_strings(
-                &model.state.settings.hotkey_save,
-                &model.state.settings.hotkey_star_save,
-                &model.state.settings.hotkey_restore,
-                &model.state.settings.hotkey_toggle_window,
-            ) {
-                Ok(specs) => specs,
-                Err(errs) => {
-                    let msg = format!(
-                        "已保存的快捷键无效，已临时使用默认快捷键：{}",
-                        errs.join("；")
-                    );
-                    startup_warnings.push(msg);
-                    desktop::hotkeys::default_specs()
-                }
-            };
-            let mut hotkeys = match desktop::hotkeys::HotkeyManager::new(desktop_tx.clone()) {
-                Ok(mut manager) => {
-                    match manager.apply(&[], &hotkey_specs) {
-                        Ok(()) => desktop::logging::log(
-                            "hotkey.register",
-                            &format!("count={}", hotkey_specs.len()),
-                        ),
-                        Err(errs) => {
-                            let msg = format!(
-                                "全局热键注册失败：{}；应用仍可使用（窗口聚焦时 F8/Shift+F8 与界面按钮可用），可在设置中重新绑定后保存重试。",
-                                errs.join("；")
-                            );
-                            startup_warnings.push(msg);
-                            desktop::logging::log("hotkey.register.err", &errs.join("；"));
-                        }
-                    }
-                    Some(manager)
-                }
-                Err(err) => {
-                    startup_warnings.push(format!(
-                        "全局热键不可用：{err}；应用仍可使用，可在设置中重新绑定后保存重试。"
-                    ));
-                    desktop::logging::log("hotkey.manager.err", &err);
-                    None
-                }
-            };
-            let mut tray = match desktop::tray::TrayController::new_with_autosave(
-                desktop_tx.clone(),
-                desktop::tray::TRAY_TOOLTIP,
-                tray_autosave.as_str(),
-            ) {
-                Ok(controller) => {
-                    desktop::logging::log(
-                        "tray.create",
-                        &format!("autosave_name={}", tray_autosave),
-                    );
-                    Some(controller)
-                }
-                Err(err) => {
-                    startup_warnings.push(format!(
-                        "系统托盘创建失败：{err}；主窗口与全局热键仍可使用。"
-                    ));
-                    desktop::logging::log("tray.create.err", &err);
-                    None
-                }
-            };
-            // Ensure a manager whose initial registration failed still exposes
-            // an empty/rolled-back current set to the settings transaction.
-            let current_specs = hotkeys
-                .as_ref()
-                .map(|h| h.current().to_vec())
-                .filter(|v| !v.is_empty())
-                .unwrap_or_else(|| hotkey_specs.clone());
-            let _ = &mut hotkeys;
-            let _ = &mut tray;
-            let startup_warnings_for_window = std::mem::take(&mut startup_warnings);
-            let autostart_value_for_window = autostart_value.clone();
-            let exe_path_for_window = exe_path.clone();
-            let desktop_tx_for_window = desktop_tx.clone();
+            let kit_init_ms = started_at.elapsed().as_millis();
+
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
@@ -305,24 +275,39 @@ fn main() {
                 ..Default::default()
             };
 
+            // Open the main window first so the first frame paints immediately;
+            // Win32 global hotkeys and system tray are initialized right after
+            // first paint on the GPUI foreground thread (US-76 cold-start opt).
             open_window(options, cx, move |window, cx| {
                 let main_hwnd = desktop::window::main_hwnd_from_window(window);
-                let runtime = DesktopRuntime {
-                    tx: desktop_tx_for_window,
-                    rx: desktop_rx,
-                    hotkeys,
-                    current_specs,
-                    tray,
-                    autostart_value: autostart_value_for_window,
-                    exe_path: exe_path_for_window,
+                let window_open_ms = started_at.elapsed().as_millis();
+                desktop::logging::log(
+                    "startup.perf",
+                    &format!(
+                        "single_instance_ms={single_instance_ms} model_open_ms={model_open_ms} pre_gpui_ms={pre_gpui_ms} gpui_enter_ms={gpui_enter_ms} kit_init_ms={kit_init_ms} window_open_ms={window_open_ms}"
+                    ),
+                );
+                let runtime = DesktopRuntime::deferred(
+                    desktop_tx,
+                    desktop_rx,
+                    tray_autosave,
+                    autostart_value,
+                    exe_path,
                     main_hwnd,
-                    warnings: startup_warnings_for_window,
-                    instance_guard: Some(instance_guard),
-                };
-                let view = cx.new(|cx| {
-                    GraceApp::new(cx, window, model, theme_override, system_dark, Some(runtime))
-                });
-                view
+                    startup_warnings,
+                    instance_guard,
+                );
+                cx.new(|cx| {
+                    GraceApp::new(
+                        cx,
+                        window,
+                        model,
+                        theme_override,
+                        system_dark,
+                        Some(runtime),
+                        started_at,
+                    )
+                })
             })
             .detach_and_log_err(cx);
         });

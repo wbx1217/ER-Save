@@ -8,11 +8,11 @@
 //! handle; Esc handling stays in `GraceApp::handle_key`.
 
 use crate::app::GraceApp;
-use crate::theme::{FONT_MONO, FONT_NUM, Palette};
 use crate::ui::inspector::{
     action_button, date_weekday_time, format_bytes, icon_only_button,
 };
 use crate::ui::widgets::{self, ButtonVariant};
+use gracevault_app::theme::{FONT_MONO, FONT_NUM, Palette};
 use gracevault_app::model::{
     close_choice_label, close_confirm_body, close_confirm_title, close_remember_label,
     CloseChoice, CloseConfirmState, ExportConfirmModal, HotkeyField, JournalModal,
@@ -86,11 +86,22 @@ pub fn render_overlays(
     _compact_w: bool,
     compact_h: bool,
 ) -> Option<AnyElement> {
-    // The shortcut-help dialog is the topmost overlay: it can be opened on top
-    // of the settings modal (its `快捷键帮助` button) or from the main window
-    // (`?`). The model never opens it together with any other overlay.
+    // Stack shortcut-help cleanly ON TOP of the settings modal when opened
+    // from settings, rather than hiding settings behind it.
     if app.model.state.shortcut_help_open {
-        return Some(render_shortcut_help(app, window, cx, p, compact_h));
+        let help = render_shortcut_help(app, window, cx, p, compact_h);
+        if let Some(modal) = app.model.state.settings_modal.clone() {
+            return Some(
+                div()
+                    .id("settings-help-stack")
+                    .absolute()
+                    .inset_0()
+                    .child(render_settings_dialog(app, window, cx, p, compact_h, &modal, true))
+                    .child(help)
+                    .into_any_element(),
+            );
+        }
+        return Some(help);
     }
     if let Some(lb) = app.model.state.lightbox.clone() {
         return Some(render_lightbox(app, window, cx, p, compact_h, &lb));
@@ -383,6 +394,7 @@ fn render_profile_menu(
         .shadow(dialog_shadow(p))
         .child(col);
     scrim_layer("profile-layer", p, 24.)
+        .on_click(cx.listener(|this, _, window, cx| this.act_close_profile_menu(window, cx)))
         .child(dialog)
         .into_any_element()
 }
@@ -737,13 +749,27 @@ fn render_settings(
     compact: bool,
     modal: &SettingsModal,
 ) -> AnyElement {
+    let has_child = modal.confirm_prune.is_some() || modal.confirm_discard;
+    let base = render_settings_dialog(app, window, cx, p, compact, modal, has_child);
     if let Some(preview) = modal.confirm_prune.as_ref() {
-        return render_prune_dialog(app, cx, p, compact, modal, preview);
+        return div()
+            .id("settings-prune-stack")
+            .absolute()
+            .inset_0()
+            .child(base)
+            .child(render_prune_dialog(app, cx, p, compact, modal, preview))
+            .into_any_element();
     }
     if modal.confirm_discard {
-        return render_discard_dialog(app, cx, p, compact, modal);
+        return div()
+            .id("settings-discard-stack")
+            .absolute()
+            .inset_0()
+            .child(base)
+            .child(render_discard_dialog(app, cx, p, compact, modal))
+            .into_any_element();
     }
-    render_settings_dialog(app, window, cx, p, compact, modal)
+    base
 }
 
 fn settings_busy(app: &GraceApp, modal: &SettingsModal) -> bool {
@@ -757,14 +783,15 @@ fn render_settings_dialog(
     p: &Palette,
     compact: bool,
     modal: &SettingsModal,
+    occluded_by_child: bool,
 ) -> AnyElement {
     let busy = settings_busy(app, modal);
-    // US-60/82: while a hotkey row is capturing, every other setting is locked
-    // (the app pauses global hotkeys and routes keys to the capture). Esc or
-    // `取消捕获` cancels the capture and unlocks the dialog.
+    // US-60/82: while a hotkey row is capturing, or while a stacked child
+    // dialog (discard / prune / shortcut-help) sits above settings, lock the
+    // underlying controls so keyboard Tab and clicks stay on the top dialog.
     let capturing: Option<HotkeyField> = app.model.state.hotkey_capture;
     let capture_error: Option<String> = app.model.state.hotkey_capture_error.clone();
-    let locked = busy || capturing.is_some();
+    let locked = busy || capturing.is_some() || occluded_by_child || app.game_path_browsing;
     let viewport_h = f32::from(window.viewport_size().height);
     let max_dialog_h = (viewport_h - 48.).max(300.);
     let dirty = modal.is_dirty();
@@ -852,6 +879,7 @@ fn render_settings_dialog(
         .when(!locked, |d| {
             d.cursor_pointer()
                 .hover(move |s| s.opacity(0.9))
+                .active(|s| s.opacity(0.78))
                 .on_click(cx.listener(|this, _, window, cx| this.act_sound_toggle(window, cx)))
         })
         .when(locked, |d| d.opacity(0.55).cursor_default())
@@ -929,6 +957,7 @@ fn render_settings_dialog(
         .when(!locked, |d| {
             d.cursor_pointer()
                 .hover(move |s| s.bg(p.hover))
+                .active(|s| s.opacity(0.82))
                 .on_click(cx.listener(|this, _, window, cx| this.act_settings_auto_toggle(window, cx)))
         })
         .when(locked, |d| d.opacity(0.55).cursor_default())
@@ -959,6 +988,7 @@ fn render_settings_dialog(
             .when(!locked, |d| {
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
+                    .active(|s| s.opacity(0.75))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if is_interval {
                             this.act_settings_step_interval(delta, cx);
@@ -1668,7 +1698,7 @@ fn render_settings_dialog(
             .line_height(px(16.5))
             .text_color(p.text3)
             .whitespace_normal()
-            .child("只读练 Boss 在档案卡菜单中即时设置（不进设置草稿）；完整设置页已提供，快捷键帮助可查看当前绑定。"),
+            .child("存档只读保护在左下角档案卡菜单中即时生效；可随时按 ? 或点“快捷键帮助”查看当前绑定。"),
     );
 
     let cancel = widgets::button(
@@ -1767,6 +1797,9 @@ fn render_settings_dialog(
         .child(footer);
 
     scrim_layer("settings-layer", p, 24.)
+        .when(!locked, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| this.act_settings_escape(window, cx)))
+        })
         .child(dialog)
         .into_any_element()
 }
@@ -1934,9 +1967,24 @@ fn render_prune_dialog(
                 .child(ok),
         );
 
-    scrim_layer("settings-layer", p, 24.)
+    scrim_layer("settings-prune-layer", p, 24.)
         .child(dialog)
         .into_any_element()
+}
+
+fn format_dirty_fields_summary(modal: &SettingsModal) -> String {
+    let fields = modal.dirty_fields();
+    if fields.is_empty() {
+        return "当前有尚未保存的设置修改。继续编辑将保留草稿；放弃更改会关闭设置并丢弃这些修改。"
+            .to_string();
+    }
+    let labels: Vec<&'static str> = fields.iter().map(|f| f.label()).collect();
+    let list = if labels.len() <= 4 {
+        labels.join("、")
+    } else {
+        format!("{} 等 {} 项设置", labels[..3].join("、"), labels.len())
+    };
+    format!("以下修改尚未保存：{list}。继续编辑将保留草稿；放弃更改将丢弃这些修改并关闭设置。")
 }
 
 fn render_discard_dialog(
@@ -1948,6 +1996,7 @@ fn render_discard_dialog(
 ) -> AnyElement {
     let busy = settings_busy(app, modal);
     let height = if compact { 32. } else { 36. };
+    let body_text = format_dirty_fields_summary(modal);
 
     let icon = div()
         .flex()
@@ -1983,7 +2032,7 @@ fn render_discard_dialog(
         .line_height(px(18.6))
         .text_color(p.text2)
         .whitespace_normal()
-        .child("提示音设置还没有保存。");
+        .child(body_text.clone());
 
     let keep = action_button(
         "discard-cancel",
@@ -2020,12 +2069,12 @@ fn render_discard_dialog(
         .id("discard-dialog")
         .role(Role::AlertDialog)
         .aria_label("放弃未保存的修改")
-        .aria_description("提示音设置还没有保存。继续编辑会保留草稿；放弃更改会关闭设置并丢弃修改。")
+        .aria_description(body_text)
         .flex()
         .flex_col()
         .gap(px(14.))
         .w_full()
-        .max_w(px(340.))
+        .max_w(px(360.))
         .p(px(18.))
         .rounded(px(12.))
         .bg(p.surface)
@@ -2045,7 +2094,7 @@ fn render_discard_dialog(
                 .child(discard),
         );
 
-    scrim_layer("settings-layer", p, 24.)
+    scrim_layer("settings-discard-layer", p, 24.)
         .child(dialog)
         .into_any_element()
 }
@@ -2492,6 +2541,7 @@ fn render_shortcut_help(
         );
 
     scrim_layer("shortcut-help-layer", p, 24.)
+        .on_click(cx.listener(|this, _, window, cx| this.act_shortcut_help_close(window, cx)))
         .child(dialog)
         .into_any_element()
 }
@@ -3154,6 +3204,7 @@ fn render_journal(
         .child(div().flex().items_center().justify_end().w_full().child(close));
 
     scrim_layer("journal-layer", p, 24.)
+        .on_click(cx.listener(|this, _, window, cx| this.act_close_journal(window, cx)))
         .child(dialog)
         .into_any_element()
 }

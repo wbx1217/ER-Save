@@ -209,12 +209,14 @@ impl HudController {
     }
 
     /// Whether the HUD is currently shown (not hidden by the 2.2 s timer).
+    #[allow(dead_code)]
     pub fn is_visible(&self) -> bool {
         HUD.with(|cell| cell.borrow().visible)
     }
 
     /// Whether a HUD window currently exists (it may be hidden after
     /// auto-hide; the next `show` then replaces it with a fresh window).
+    #[allow(dead_code)]
     pub fn is_created(&self) -> bool {
         HUD.with(|cell| cell.borrow().hwnd.is_some())
     }
@@ -256,6 +258,7 @@ pub fn should_use_hud(window: &Window, _cx: &App) -> bool {
 /// Same routing check when only an `AnyWindowHandle` is available (e.g. in an
 /// async worker task that stored the main window handle). Returns `true`
 /// (use the HUD) if the window can no longer be read (closed).
+#[allow(dead_code)]
 pub fn should_use_hud_for(handle: AnyWindowHandle, cx: &mut App) -> bool {
     handle
         .update(cx, |_, window, _| !window.is_window_active())
@@ -418,16 +421,14 @@ fn now_ms() -> i64 {
 fn hud_log(msg: &str) {
     let line = format!("[{:013}] [gracevault] HUD {msg}", now_ms());
     eprintln!("{line}");
-    if let Ok(path) = std::env::var("GV_HUD_LOG") {
-        if !path.trim().is_empty() {
-            use std::io::Write;
-            if let Ok(mut file) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(path)
-            {
-                let _ = writeln!(file, "{line}");
-            }
+    if let Some(path) = gracevault_app::platform::test_hook_env("GV_HUD_LOG") {
+        use std::io::Write;
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+        {
+            let _ = writeln!(file, "{line}");
         }
     }
 }

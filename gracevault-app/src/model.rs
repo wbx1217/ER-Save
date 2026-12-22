@@ -2247,6 +2247,76 @@ impl AppModel {
         ok
     }
 
+    /// Apply a profile scan produced on a background thread without blocking
+    /// the UI thread. Returns `true` only when visible profile state, active
+    /// selection, notices, or warnings actually changed so idle ticks trigger
+    /// zero SQLite reloads and zero GPUI repaints.
+    pub fn apply_background_profiles(
+        &mut self,
+        profiles: Vec<SaveProfile>,
+        active_profile: Option<SaveProfile>,
+    ) -> bool {
+        let same_profile = |a: &SaveProfile, b: &SaveProfile| {
+            a.steam_id == b.steam_id
+                && a.filename == b.filename
+                && a.modified_at == b.modified_at
+                && a.is_readonly == b.is_readonly
+                && a.is_active == b.is_active
+                && a.on_disk == b.on_disk
+        };
+        let list_changed = self.state.profiles.len() != profiles.len()
+            || self
+                .state
+                .profiles
+                .iter()
+                .zip(profiles.iter())
+                .any(|(a, b)| !same_profile(a, b));
+        let active_changed = match (&self.state.active_profile, &active_profile) {
+            (Some(a), Some(b)) => !same_profile(a, b),
+            (None, None) => false,
+            _ => true,
+        };
+        let had_notices = self.collect_notices().is_some();
+        let had_warnings = !self.drain_warnings().is_empty();
+
+        if !list_changed && !active_changed && !had_notices && !had_warnings {
+            return false;
+        }
+
+        let prev_key = self.active_key();
+        self.state.profiles = profiles;
+        self.state.active_profile = active_profile;
+        let new_key = self.active_key();
+
+        let ok = if prev_key != new_key && self.state.busy.is_idle() {
+            self.reset_for_profile_change(true);
+            if new_key.is_some() {
+                self.reload()
+            } else {
+                self.set_empty_data();
+                true
+            }
+        } else if active_changed || list_changed {
+            self.reload()
+        } else {
+            true
+        };
+
+        if ok
+            && !self.state.profile_menu.readonly_busy
+            && self
+                .state
+                .active_profile
+                .as_ref()
+                .map(|p| p.on_disk)
+                .unwrap_or(false)
+        {
+            self.state.profile_menu.readonly_error = None;
+        }
+        self.touch();
+        true
+    }
+
     /// After a write that may have pruned rows / dropped a vault-only profile
     /// (settings apply): refresh profiles, keep the current view, reload.
     fn refresh_after_write(&mut self) {

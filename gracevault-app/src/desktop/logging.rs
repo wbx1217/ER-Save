@@ -242,6 +242,10 @@ fn sanitize_inline(raw: &str, max_chars: usize) -> String {
 
 /// Detail sanitizer: same as `sanitize_inline` plus SteamID64-shape redaction
 /// (runs of exactly 17 ASCII digits → `…` + last 4 digits).
+pub fn sanitize_text(raw: &str, max_chars: usize) -> String {
+    sanitize_detail(raw, max_chars)
+}
+
 fn sanitize_detail(raw: &str, max_chars: usize) -> String {
     let clean = sanitize_inline(raw, max_chars.saturating_mul(2));
     let redacted = redact_steamid64_runs(&clean);

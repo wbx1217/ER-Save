@@ -14,9 +14,9 @@
 //! All colours come from `Palette`; all state comes from `AppState`.
 
 use crate::app::GraceApp;
-use crate::theme::{FONT_NUM, FONT_UI, Palette};
 use crate::ui::widgets::{self, ButtonVariant};
 use chrono::{Datelike, Local, TimeZone, Weekday};
+use gracevault_app::theme::{FONT_NUM, FONT_UI, Palette};
 use gracevault_app::model::{
     EmptyReason, ItemSection, TypeFilter, ViewItem, ViewKind, ViewSnapshot, category_label,
 };

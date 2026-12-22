@@ -4,7 +4,61 @@
 //! Everything here is local and best-effort: sound failures never fail an
 //! operation; no registry writes are performed.
 
+use std::cell::Cell;
 use std::sync::OnceLock;
+
+thread_local! {
+    static SUPPRESS_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// True while the current thread is inside an intentional `catch_unwind`
+/// (such as best-effort thumbnail capture). The global panic hook checks this
+/// so swallowed background panics never trigger a fatal error dialog.
+pub fn is_panic_hook_suppressed() -> bool {
+    SUPPRESS_PANIC_HOOK.with(Cell::get)
+}
+
+#[cfg(windows)]
+struct SuppressPanicHookGuard(bool);
+
+#[cfg(windows)]
+impl SuppressPanicHookGuard {
+    fn enter() -> Self {
+        let prev = SUPPRESS_PANIC_HOOK.with(|c| c.replace(true));
+        Self(prev)
+    }
+}
+
+#[cfg(windows)]
+impl Drop for SuppressPanicHookGuard {
+    fn drop(&mut self) {
+        SUPPRESS_PANIC_HOOK.with(|c| c.set(self.0));
+    }
+}
+
+/// Read a test-only environment hook (`GV_*`).
+///
+/// Active in debug builds and when `--features test-hooks` is enabled; always
+/// returns `None` in standard release builds so test harnesses cannot bypass
+/// native dialogs or redirect output in shipped binaries.
+#[cfg(any(debug_assertions, feature = "test-hooks"))]
+pub fn test_hook_env(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(not(any(debug_assertions, feature = "test-hooks")))]
+#[inline]
+pub fn test_hook_env(_name: &str) -> Option<String> {
+    None
+}
+
+/// Convenience helper for boolean test-only environment hooks (`=1`).
+pub fn test_hook_enabled(name: &str) -> bool {
+    test_hook_env(name).as_deref() == Some("1")
+}
 
 #[cfg(windows)]
 use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
@@ -155,28 +209,26 @@ fn wav_for(chime: Chime) -> &'static [u8] {
 /// was requested on success and that failures did not request one.
 pub fn play_chime(chime: Chime, sound_enabled: bool) {
     let wav = wav_for(chime);
-    let muted_env = std::env::var("GV_MUTE_AUDIO").as_deref() == Ok("1");
-    if let Ok(path) = std::env::var("GV_SOUND_LOG") {
-        if !path.trim().is_empty() {
-            use std::io::Write;
-            if let Ok(mut f) = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)
-            {
-                let kind = match chime {
-                    Chime::Save => "save",
-                    Chime::Restore => "restore",
-                };
-                let _ = writeln!(
-                    f,
-                    "chime={} enabled={} muted_env={} wav_bytes={}",
-                    kind,
-                    sound_enabled,
-                    muted_env,
-                    wav.len()
-                );
-            }
+    let muted_env = test_hook_enabled("GV_MUTE_AUDIO");
+    if let Some(path) = test_hook_env("GV_SOUND_LOG") {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            let kind = match chime {
+                Chime::Save => "save",
+                Chime::Restore => "restore",
+            };
+            let _ = writeln!(
+                f,
+                "chime={} enabled={} muted_env={} wav_bytes={}",
+                kind,
+                sound_enabled,
+                muted_env,
+                wav.len()
+            );
         }
     }
     if !sound_enabled || muted_env {
@@ -294,6 +346,7 @@ pub fn capture_game_thumbnail() -> Option<Vec<u8>> {
         let spawned = std::thread::Builder::new()
             .name("gv-thumbnail".into())
             .spawn(move || {
+                let _guard = SuppressPanicHookGuard::enter();
                 let result =
                     std::panic::catch_unwind(capture_game_thumbnail_sync).unwrap_or(None);
                 let _ = tx.send(result);
@@ -621,6 +674,28 @@ mod tests {
         assert_eq!(ThemeChoice::from_ui(Some("dark")), ThemeChoice::Dark);
         assert_eq!(ThemeChoice::from_ui(None), ThemeChoice::System);
         assert_eq!(ThemeChoice::Dark.next(), ThemeChoice::System);
+    }
+
+    #[test]
+    fn panic_hook_suppression_guard_restores_state() {
+        assert!(!is_panic_hook_suppressed());
+        #[cfg(windows)]
+        {
+            let _g1 = SuppressPanicHookGuard::enter();
+            assert!(is_panic_hook_suppressed());
+            {
+                let _g2 = SuppressPanicHookGuard::enter();
+                assert!(is_panic_hook_suppressed());
+            }
+            assert!(is_panic_hook_suppressed());
+        }
+        assert!(!is_panic_hook_suppressed());
+    }
+
+    #[test]
+    fn test_hook_env_returns_none_for_unset_var() {
+        assert_eq!(test_hook_env("GV_NONEXISTENT_HOOK_TEST_KEY_99999"), None);
+        assert!(!test_hook_enabled("GV_NONEXISTENT_HOOK_TEST_KEY_99999"));
     }
 
     // -- B3 thumbnail helpers (pure; no real game window required) ----------

@@ -1,9 +1,11 @@
-//! GraceVault Batch 2 single-shell app. The library exposes the headless
-//! controller (`model`), design tokens (`theme`) and Windows helpers (`platform`)
-//! so controller tests can run without launching a GPUI window.
+//! GraceVault single-shell app library. Exposes the headless controller
+//! (`model`), design tokens (`theme`), icon assets (`assets`), Windows helpers
+//! (`platform`, `b5_platform`), and desktop integration (`desktop`) so both the
+//! binary and headless controller tests share a single compiled copy.
 
+pub mod assets;
+pub mod b5_platform;
+pub mod desktop;
 pub mod model;
 pub mod platform;
 pub mod theme;
-pub mod desktop;
-pub mod b5_platform;

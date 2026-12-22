@@ -8,9 +8,9 @@
 //! the toast / undo affordance in the root shell.
 
 use crate::app::GraceApp;
-use crate::theme::{FONT_MONO, FONT_UI, Palette};
 use crate::ui::widgets;
 use gracevault_app::model::{Busy, ViewKind};
+use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::input::Input;
@@ -108,6 +108,13 @@ fn save_button(
                         s.bg(p.accent_hover).border_color(p.accent_hover)
                     } else {
                         s.bg(p.surface2).border_color(p.line_strong).text_color(p.text)
+                    }
+                })
+                .active(move |s| {
+                    if primary {
+                        s.opacity(0.86)
+                    } else {
+                        s.bg(p.hover)
                     }
                 })
                 .on_click(on_click)

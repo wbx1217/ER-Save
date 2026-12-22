@@ -14,8 +14,8 @@
 //! multi-profile switching belongs to B3.
 
 use crate::app::GraceApp;
-use crate::theme::{self, FONT_NUM, FONT_UI, Palette, ThemeChoice};
 use gracevault_app::model::ViewKind;
+use gracevault_app::theme::{self, FONT_NUM, FONT_UI, Palette, ThemeChoice};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::theme::{ActiveTheme as _, Theme as ComponentTheme, ThemeMode};

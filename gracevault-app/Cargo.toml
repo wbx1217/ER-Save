@@ -13,8 +13,15 @@ path = "src/lib.rs"
 name = "gracevault-app"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enable test-only environment hooks (`GV_B5_EXPORT_DIR`, `GV_HUD_LOG`,
+# `GV_SOUND_LOG`, `GV_TRAY_AUTOSAVE`, `GV_AUTOSTART_VALUE`, `GV_MUTE_AUDIO`,
+# etc.) in release builds. Debug builds enable them automatically.
+test-hooks = []
+
 [dependencies]
-gpui-kit = "=1.0.0"
+gpui-kit = { version = "=1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 gracevault-core = { path = "../gracevault-core" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 dirs = "7"
@@ -54,3 +61,6 @@ windows-sys = { version = "0.61", features = [
 
 [build-dependencies]
 winresource = "0.1"
+
+[lints]
+workspace = true

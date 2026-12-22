@@ -257,10 +257,24 @@ fn pick_game_file_windows(parent_hwnd: isize, current: &str) -> Result<Option<St
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
     use windows_sys::Win32::UI::Controls::Dialogs::{
         CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
         OFN_NODEREFERENCELINKS, OFN_PATHMUSTEXIST, OPENFILENAMEW,
     };
+
+    // Modern Windows hosts the Common Item Dialog inside `GetOpenFileNameW`,
+    // which expects STA COM on the calling thread (especially when invoked off
+    // the GPUI main thread to avoid nested-message-loop re-entrancy).
+    let hr = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let com_initialized = hr >= 0;
 
     let mut file_buf = vec![0u16; 1024];
     // Double-NUL-terminated filter pairs: label\0pattern\0...\0\0
@@ -300,14 +314,22 @@ fn pick_game_file_windows(parent_hwnd: isize, current: &str) -> Result<Option<St
     // of the modal call; GetOpenFileNameW writes at most `nMaxFile` UTF-16
     // units into `file_buf`.
     let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    let comm_err = if ok == 0 {
+        // SAFETY: no pointers involved; must be called right after the failure.
+        unsafe { CommDlgExtendedError() }
+    } else {
+        0
+    };
+    if com_initialized {
+        // SAFETY: balances the successful CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
     if ok == 0 {
         // CommDlgExtendedError returns 0 when the user simply cancelled.
-        // SAFETY: no pointers involved; must be called right after the failure.
-        let code = unsafe { CommDlgExtendedError() };
-        if code == 0 {
+        if comm_err == 0 {
             return Ok(None);
         }
-        return Err(format!("选择启动文件失败（对话框错误码 0x{code:08X}）"));
+        return Err(format!("选择启动文件失败（对话框错误码 0x{comm_err:08X}）"));
     }
 
     let end = file_buf
@@ -321,6 +343,25 @@ fn pick_game_file_windows(parent_hwnd: isize, current: &str) -> Result<Option<St
         Ok(None)
     } else {
         Ok(Some(selected))
+    }
+}
+
+/// Spawn a dedicated STA OS thread for a blocking Win32 file/folder picker so
+/// COM apartment init (`COINIT_APARTMENTTHREADED`) never collides with an
+/// executor worker thread and GPUI's foreground entity is never borrowed while
+/// the modal dialog pumps Win32 messages.
+pub fn run_picker_on_sta_thread<T, F>(f: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    let handle = std::thread::Builder::new()
+        .name("gv-win32-picker".into())
+        .spawn(f)
+        .map_err(|e| format!("无法启动系统选择框线程：{e}"))?;
+    match handle.join() {
+        Ok(res) => res,
+        Err(_) => Err("系统选择框线程意外中断".to_string()),
     }
 }
 

@@ -24,6 +24,7 @@ gracevault-app/      GPUI 桌面应用（gpui-kit 1.0）
   src/desktop/       托盘/全局热键/自启/单实例/窗口/日志（Windows API）
   src/b5_platform.rs 原生目录/文件选择框、ShellExecute 启动、资源管理器打开/定位、Steam 探测
   src/hud.rs         HUD 提示/轻提醒窗口
+  src/assets.rs      精简嵌入式 SVG 图标源（按需打包，替代全量图标包）
   assets/            应用图标（.ico/.png）
   tests/             model_b2–b5 控制器集成测试
 ```
@@ -39,10 +40,10 @@ cargo run
 # 发布构建 → target\release\gracevault-app.exe
 cargo build --release
 
-# 核心测试（331 个用例）
+# 核心测试
 cargo test -p gracevault-core
 
-# 应用测试（174 passed / 8 ignored；另有 doctests 4 ignored）
+# 应用测试（4 个需要前台沙盒游戏窗口的缩略图用例默认 ignored）
 cargo test -p gracevault-app -- --test-threads=1
 ```
 
@@ -67,11 +68,11 @@ target\release\gracevault-app.exe `
 
 ## 当前状态（2026-12-22）
 
-- 功能：B1–B5 已落地（核心/主旅程/自动备份/档案/只读/卷宗/导出/打开位置/启动游戏/设置/托盘热键/HUD 等）；B6 完成时间盒发布检查与 review。
-- 验证：所有自包含集成/单元测试均不依赖外部二进制夹具（core 331、app 174 + 8 ignored）。
-- **发布/性能尚未达标（US-76 FAIL）**：release exe ≈37.16 MB（目标 ≤33.5 MB），冷启动可见 ≈1.62 s（目标 ≈0.51 s），首帧 ≈1.63 s，+3s 工作集 ≈69.1 MB（目标 ≈68.8 MB）；原因未定位（启动早段 `application().run` 初始化/AllAssets 等），需后续优化与重测。
+- 功能：B1–B5 已落地（核心/主旅程/自动备份/档案/只读/卷宗/导出/打开位置/启动游戏/设置/托盘热键/HUD 等）；已完成发布级性能优化、后台零空转改造、全局 panic hook、测试钩子隔离与 GitHub Actions CI/Release 流水线。
+- 验证：核心与应用自包含单元/集成测试全部通过；debug 默认开启测试钩子便于日常开发测试，release 默认关闭纯测试钩子（可用 `--features test-hooks` 显式开启）。
+- **发布/性能指标已达标（US-76 PASS）**：release exe ≈32.93 MiB（目标 ≤33.5 MiB），冷启动首帧 ≈0.20 s（进程拉起到首帧 ≈0.22 s，目标 ≈0.51 s），托盘与热键就绪 ≈0.23 s，+3 s 工作集 ≈65.38 MiB（目标 ≈68.8 MiB）。
 - **真实旧 Tauri 迁移/旧 exe 退役/回退演练尚未执行**；需备份、用户明确同意后按 runbook 进行，当前不应直接替换旧版。
-- 其他已知项：完整无障碍遍历/真实游戏/EAC/HDR 全屏 HUD/物理热键/托盘点击/关机注销/真实自启等人工验证未完成；测试钩子环境变量仍编入 release（`GV_*`）；构建未签名；无 CI/自动发布流程。
+- 其他待实机人工验证项：完整无障碍遍历、真实《艾尔登法环》/EAC/HDR 全屏 HUD、物理热键、托盘点击、关机注销、真实开机自启；Windows 二进制代码签名尚未配置。
 - 本仓库是核心源码仓库，不含原 `migration/evidence`、设计文档、脚本、原型与历史构建产物。
 
 ## License

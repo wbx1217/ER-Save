@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Windows Build, Clippy & Tests
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run Clippy (default features)
+        run: cargo clippy --workspace --all-targets
+
+      - name: Run Clippy (with test-hooks)
+        run: cargo clippy -p gracevault-app --features test-hooks --all-targets
+
+      - name: Test gracevault-core
+        run: cargo test -p gracevault-core
+
+      - name: Test gracevault-app (single-threaded for Win32 desktop state)
+        run: cargo test -p gracevault-app -- --test-threads=1
+
+      - name: Verify release build compiles
+        run: cargo build --release

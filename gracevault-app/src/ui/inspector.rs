@@ -9,9 +9,10 @@
 //! scrolling if a long error message overflows.
 
 use crate::app::GraceApp;
-use crate::theme::{FONT_NUM, FONT_UI, Palette};
+use crate::ui::focus_ring;
 use crate::ui::widgets::{self, ButtonVariant};
 use chrono::{Datelike, Local, TimeZone, Weekday};
+use gracevault_app::theme::{FONT_NUM, FONT_UI, Palette};
 use gracevault_app::model::{
     category_label, display_title, format_playtime, format_timestamp, Busy, ConfirmState, ErrorKind,
     ErrorState, Inspector, SnapshotRecord, SuccessState, NOTE_MAX_CHARS,
@@ -170,39 +171,65 @@ fn button_colors(
     variant: ButtonVariant,
     p: &Palette,
     enabled: bool,
-) -> (Rgba, Rgba, Rgba, Rgba, FontWeight) {
-    let (bg, hover_bg, fg, border, weight) = match variant {
+) -> (Rgba, Rgba, Rgba, Rgba, Rgba, Rgba, FontWeight) {
+    // (bg, hover_bg, fg, hover_fg, border, hover_border, weight)
+    let (bg, hover_bg, fg, hover_fg, border, hover_border, weight) = match variant {
         ButtonVariant::Primary => (
             p.accent,
             p.accent_hover,
             p.on_accent,
+            p.on_accent,
             p.accent,
+            p.accent_hover,
             FontWeight::SEMIBOLD,
         ),
-        ButtonVariant::Quiet => (p.surface, p.surface2, p.text2, p.line, FontWeight::MEDIUM),
-        ButtonVariant::Soft => (p.surface2, p.hover, p.text2, p.line, FontWeight::MEDIUM),
-        ButtonVariant::DangerOutline => {
-            (p.surface, p.danger_soft, p.danger, p.danger_border, FontWeight::MEDIUM)
-        }
+        ButtonVariant::Quiet => (
+            p.surface,
+            p.surface2,
+            p.text2,
+            p.text,
+            p.line,
+            p.line_strong,
+            FontWeight::MEDIUM,
+        ),
+        ButtonVariant::Soft => (
+            p.surface2,
+            p.hover,
+            p.text2,
+            p.text,
+            p.line,
+            p.line_strong,
+            FontWeight::MEDIUM,
+        ),
+        ButtonVariant::DangerOutline => (
+            p.surface,
+            p.danger_soft,
+            p.danger,
+            p.danger,
+            p.danger_border,
+            p.danger,
+            FontWeight::MEDIUM,
+        ),
         ButtonVariant::DangerFill => (
             p.danger_fill,
             p.danger_fill_hover,
             p.danger_on,
+            p.danger_on,
             p.danger_fill,
+            p.danger_fill_hover,
             FontWeight::SEMIBOLD,
         ),
     };
     if enabled {
-        (bg, hover_bg, fg, border, weight)
+        (bg, hover_bg, fg, hover_fg, border, hover_border, weight)
     } else {
-        (p.surface2, p.surface2, p.text3, p.line, weight)
+        (p.surface2, p.surface2, p.text3, p.text3, p.line, p.line, weight)
     }
 }
 
-/// A button whose visual inner fills the outer hit area, so it can stretch to
-/// any width/ratio (`flex_grow`) in the inspector action rows. Callers chain
-/// `.track_focus(...)`, `.focusable()`, `.tab_stop(...)` and `.a11y_disabled`
-/// as needed before inserting it.
+/// Single-layer rounded action button so hover, active, border, and focus ring
+/// all follow the same 9 px radius cleanly (no square outer overhang). Callers
+/// chain `.flex_grow(...)`, `.track_focus(...)`, `.tab_stop(...)`, etc.
 pub(crate) fn action_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -214,14 +241,20 @@ pub(crate) fn action_button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let (bg, hover_bg, fg, border, weight) = button_colors(variant, p, enabled);
-    let mut inner = div()
+    let (bg, hover_bg, fg, hover_fg, border, hover_border, weight) =
+        button_colors(variant, p, enabled);
+    let focus_c = p.focus;
+    let is_quiet = matches!(variant, ButtonVariant::Quiet);
+    let active_quiet_bg = p.hover;
+    let mut btn = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.to_string())
         .flex()
         .items_center()
         .justify_center()
         .gap(px(6.))
         .h(px(height))
-        .w_full()
         .px(px(10.))
         .rounded(px(9.))
         .border_1()
@@ -230,27 +263,31 @@ pub(crate) fn action_button(
         .text_size(px(12.))
         .font_family(FONT_UI)
         .font_weight(weight)
-        .text_color(fg);
-    if let Some(icon) = icon {
-        inner = inner.child(widgets::icon_el(icon, 14., fg));
-    }
-    inner = inner.child(div().whitespace_nowrap().child(label.clone()));
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.to_string())
-        .flex()
-        .items_center()
-        .justify_center()
+        .text_color(fg)
         .flex_shrink_0()
         .min_w(px(0.))
-        .when(enabled, |d| {
+        .when(enabled, move |d| {
             d.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).border_color(hover_bg))
+                .hover(move |s| {
+                    s.bg(hover_bg)
+                        .border_color(hover_border)
+                        .text_color(hover_fg)
+                })
+                .active(move |s| {
+                    if is_quiet {
+                        s.bg(active_quiet_bg)
+                    } else {
+                        s.opacity(0.84)
+                    }
+                })
+                .focus_visible(move |s| s.shadow(focus_ring(focus_c)))
                 .on_click(on_click)
         })
-        .when(!enabled, |d| d.opacity(0.55).cursor_default())
-        .child(inner)
+        .when(!enabled, |d| d.opacity(0.55).cursor_default());
+    if let Some(icon) = icon {
+        btn = btn.child(widgets::icon_el(icon, 14., fg));
+    }
+    btn.child(div().whitespace_nowrap().child(label))
 }
 
 /// Square icon-only button (close X, etc.). Callers add focus tracking and
@@ -271,6 +308,9 @@ pub(crate) fn icon_only_button(
     } else {
         p.text3.opacity(0.45)
     };
+    let hover_bg = p.hover;
+    let hover_fg = p.text;
+    let focus_c = p.focus;
     div()
         .id(id)
         .role(Role::Button)
@@ -281,9 +321,11 @@ pub(crate) fn icon_only_button(
         .size(px(size))
         .rounded(px(7.))
         .text_color(fg)
-        .when(enabled, |d| {
+        .when(enabled, move |d| {
             d.cursor_pointer()
-                .hover(move |s| s.bg(p.hover).text_color(p.text))
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .active(|s| s.opacity(0.75))
+                .focus_visible(move |s| s.shadow(focus_ring(focus_c)))
                 .on_click(on_click)
         })
         .when(!enabled, |d| d.opacity(0.55).cursor_default())

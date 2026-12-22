@@ -1,7 +1,7 @@
 //! Shared review-5 widgets. All colors/sizes come from `theme`; callbacks are
 //! supplied by the shell so these stay presentation-only.
 
-use crate::theme::{FONT_MONO, FONT_UI, Palette};
+use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -24,7 +24,8 @@ pub enum ButtonVariant {
 }
 
 /// A compact button matching review 5 (12 px / 550, radius 9, height 34 or
-/// compact 32). `label` is both visible text and the UIA name.
+/// compact 32). Single-layer rounded element so hover, active press, border,
+/// and focus ring share the exact same 9 px corners.
 pub fn button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -36,28 +37,61 @@ pub fn button(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let label: SharedString = label.into();
-    let (bg, hover_bg, fg, border, weight) = match variant {
+    let (bg, hover_bg, fg, hover_fg, border, hover_border, weight) = match variant {
         ButtonVariant::Primary => (
             p.accent,
             p.accent_hover,
             p.on_accent,
+            p.on_accent,
             p.accent,
+            p.accent_hover,
             FontWeight::SEMIBOLD,
         ),
-        ButtonVariant::Quiet => (p.surface, p.surface2, p.text2, p.line, FontWeight::MEDIUM),
-        ButtonVariant::Soft => (p.surface2, p.hover, p.text2, p.line, FontWeight::MEDIUM),
-        ButtonVariant::DangerOutline => {
-            (p.surface, p.danger_soft, p.danger, p.danger_border, FontWeight::MEDIUM)
-        }
+        ButtonVariant::Quiet => (
+            p.surface,
+            p.surface2,
+            p.text2,
+            p.text,
+            p.line,
+            p.line_strong,
+            FontWeight::MEDIUM,
+        ),
+        ButtonVariant::Soft => (
+            p.surface2,
+            p.hover,
+            p.text2,
+            p.text,
+            p.line,
+            p.line_strong,
+            FontWeight::MEDIUM,
+        ),
+        ButtonVariant::DangerOutline => (
+            p.surface,
+            p.danger_soft,
+            p.danger,
+            p.danger,
+            p.danger_border,
+            p.danger,
+            FontWeight::MEDIUM,
+        ),
         ButtonVariant::DangerFill => (
             p.danger_fill,
             p.danger_fill_hover,
             p.danger_on,
+            p.danger_on,
             p.danger_fill,
+            p.danger_fill_hover,
             FontWeight::SEMIBOLD,
         ),
     };
-    let mut inner = div()
+    let is_quiet = matches!(variant, ButtonVariant::Quiet);
+    let active_quiet_bg = p.hover;
+    let focus_c = p.focus;
+    let effective_fg = if enabled { fg } else { p.text3 };
+    let mut btn = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label.to_string())
         .flex()
         .items_center()
         .justify_center()
@@ -71,26 +105,37 @@ pub fn button(
         .text_size(px(12.))
         .font_family(FONT_UI)
         .font_weight(weight)
-        .text_color(if enabled { fg } else { p.text3 });
-    if let Some(icon) = icon {
-        inner = inner.child(icon_el(icon, 14., if enabled { fg } else { p.text3 }));
-    }
-    inner = inner.child(label.clone());
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.to_string())
-        .flex()
+        .text_color(effective_fg)
         .flex_shrink_0()
-        .when(enabled, |d| {
+        .when(enabled, move |d| {
             d.cursor_pointer()
-                .hover(move |s| s.bg(hover_bg).border_color(hover_bg))
+                .hover(move |s| {
+                    s.bg(hover_bg)
+                        .border_color(hover_border)
+                        .text_color(hover_fg)
+                })
+                .active(move |s| {
+                    if is_quiet {
+                        s.bg(active_quiet_bg)
+                    } else {
+                        s.opacity(0.84)
+                    }
+                })
+                .focus_visible(move |s| {
+                    s.shadow(vec![
+                        BoxShadow::new(px(0.), px(0.), focus_c.into()).spread_radius(px(2.)),
+                    ])
+                })
                 .on_click(on_click)
         })
-        .when(!enabled, |d| d.opacity(0.72))
-        .child(inner)
+        .when(!enabled, |d| d.opacity(0.6).cursor_default());
+    if let Some(icon) = icon {
+        btn = btn.child(icon_el(icon, 14., effective_fg));
+    }
+    btn.child(div().whitespace_nowrap().child(label))
 }
 
+#[allow(dead_code)]
 pub fn icon_button(
     id: impl Into<ElementId>,
     name: IconName,
@@ -121,6 +166,7 @@ pub fn icon_button(
         ))
 }
 
+#[allow(dead_code)]
 pub fn link_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -178,6 +224,7 @@ pub fn rule(p: &Palette) -> Div {
 }
 
 /// Small section label used by settings.
+#[allow(dead_code)]
 pub fn caption(text: impl Into<SharedString>, p: &Palette, color: Option<Rgba>) -> Div {
     div()
         .text_size(px(11.))
@@ -188,6 +235,7 @@ pub fn caption(text: impl Into<SharedString>, p: &Palette, color: Option<Rgba>) 
 }
 
 /// Pill-shaped small count used in settings/prune confirmations.
+#[allow(dead_code)]
 pub fn badge(text: impl Into<SharedString>, fg: Rgba, bg: Rgba) -> Div {
     div()
         .px(px(7.))

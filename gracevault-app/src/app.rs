@@ -2,20 +2,20 @@
 //! file owns GPUI concerns: input entities, focus handles, keyboard routing,
 //! background jobs, toast timers, theme polling, image cache and sound.
 
-use crate::platform::{self, Chime};
-use crate::theme::{self, Palette, ThemeChoice};
 use crate::ui;
 use gracevault_app::b5_platform;
+use gracevault_app::desktop;
 use gracevault_app::model::{
     AppModel, AppSettings, AppState, Busy, CloseChoice, ExportFinish, ExportJob, ExportStart,
     GameLaunchFinish, HotkeyField, Inspector, JournalFinish, JournalJob, PreviewJob, ProfileKey,
     RestoreFinish, RestoreJob, RestoreMode, SaveJob, SettingsSaveOutcome, ToastAction, ToastTone,
 };
+use gracevault_app::platform::{self, Chime};
+use gracevault_app::theme::{self, Palette, ThemeChoice};
 use gracevault_core::auto_backup::{
     detect_game_running, AutoAction, AutoAttemptResult, AutoBackupEngine, AutoBackupKind,
     AutoTickInputs,
 };
-use gracevault_app::desktop;
 use gracevault_core::desktop::{
     build_tray_view, CloseBehavior, CloseContext, CloseDecision, F9Outcome, F9Target, F9Timer,
     HotkeyAction, TrayView,
@@ -25,7 +25,7 @@ use gpui_kit::*;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub struct FocusHandles {
     pub root: FocusHandle,
@@ -81,6 +81,7 @@ enum FocusAfter {
     LightboxClose,
     JournalClose,
     ExportCancel,
+    #[allow(dead_code)]
     Root,
 }
 
@@ -99,6 +100,7 @@ pub struct GraceApp {
     pub announce: String,
     pub migration_acknowledged: bool,
     pub first_frame_logged: bool,
+    pub started_at: Instant,
     /// Batch 4 desktop integration runtime (tray, hotkeys, event channel,
     /// autostart value, main HWND). `None` only in headless construction.
     pub desktop: Option<DesktopRuntime>,
@@ -111,24 +113,61 @@ pub struct GraceApp {
     /// their own background task (not `state.busy`); count them so exit waits
     /// for the write and F9/recent do not race it.
     pub quick_saves_in_flight: usize,
+    /// True while a native `GetOpenFileNameW` launcher picker is open on a
+    /// dedicated STA thread (guards against duplicate opens and close races).
+    pub game_path_browsing: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-/// Runtime pieces created on the GPUI foreground thread by `main.rs`.
+/// Runtime pieces owned by the GPUI foreground thread. Tray and global hotkeys
+/// are initialized lazily right after the first frame paints so cold startup
+/// reaches first paint as fast as possible.
 pub struct DesktopRuntime {
     pub tx: desktop::DesktopEventSender,
     pub rx: desktop::DesktopEventReceiver,
     pub hotkeys: Option<desktop::hotkeys::HotkeyManager>,
     pub current_specs: Vec<desktop::hotkeys::HotkeySpec>,
     pub tray: Option<desktop::tray::TrayController>,
+    pub tray_autosave: String,
     pub autostart_value: String,
     pub exe_path: Option<PathBuf>,
     pub main_hwnd: isize,
     pub warnings: Vec<String>,
+    pub initialized: bool,
     /// Kept alive for the entire app lifetime: dropping the guard releases the
     /// single-instance mutex (US-65), so it must live inside the window entity,
     /// not on `main`'s setup stack.
+    #[allow(dead_code)]
     pub instance_guard: Option<desktop::instance::InstanceGuard>,
+}
+
+impl DesktopRuntime {
+    #[allow(clippy::too_many_arguments)]
+    pub fn deferred(
+        tx: desktop::DesktopEventSender,
+        rx: desktop::DesktopEventReceiver,
+        tray_autosave: String,
+        autostart_value: String,
+        exe_path: Option<PathBuf>,
+        main_hwnd: isize,
+        warnings: Vec<String>,
+        instance_guard: desktop::instance::InstanceGuard,
+    ) -> Self {
+        Self {
+            tx,
+            rx,
+            hotkeys: None,
+            current_specs: Vec::new(),
+            tray: None,
+            tray_autosave,
+            autostart_value,
+            exe_path,
+            main_hwnd,
+            warnings,
+            initialized: false,
+            instance_guard: Some(instance_guard),
+        }
+    }
 }
 
 impl GraceApp {
@@ -139,6 +178,7 @@ impl GraceApp {
         theme_override: Option<ThemeChoice>,
         system_dark: bool,
         desktop: Option<DesktopRuntime>,
+        started_at: Instant,
     ) -> Self {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("搜索时刻、地点或角色")
@@ -250,6 +290,7 @@ impl GraceApp {
             announce: String::new(),
             migration_acknowledged: false,
             first_frame_logged: false,
+            started_at,
             desktop,
             f9: F9Timer::new(),
             allow_close: false,
@@ -257,6 +298,7 @@ impl GraceApp {
             main_hwnd: 0,
             last_tray_view: None,
             quick_saves_in_flight: 0,
+            game_path_browsing: false,
             _subscriptions: vec![search_sub, note_sub, game_path_sub],
         };
         if let Some(d) = app.desktop.as_ref() {
@@ -274,8 +316,13 @@ impl GraceApp {
         app.start_auto_worker(cx);
         app.start_desktop_events(cx);
         app.install_close_handler(window, cx);
-        app.sync_tray(cx);
-        app.resume_hotkeys_if_idle();
+        // Tray & global hotkeys initialize right after first frame paints
+        // (see `ensure_desktop_initialized`). If `desktop` was already pre-
+        // initialized (e.g. non-deferred tests), sync immediately.
+        if app.desktop.as_ref().map(|d| d.initialized).unwrap_or(false) {
+            app.sync_tray(cx);
+            app.resume_hotkeys_if_idle();
+        }
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
             if window.is_window_active() {
@@ -319,13 +366,129 @@ impl GraceApp {
         self.announce = text.into();
     }
 
+    /// Initialize Win32 global hotkeys and system tray once on the GPUI
+    /// foreground thread. Called right after the first frame paints (and
+    /// lazily if settings/events need them earlier).
+    fn ensure_desktop_initialized_sync(&mut self) -> bool {
+        let already = self
+            .desktop
+            .as_ref()
+            .map(|d| d.initialized)
+            .unwrap_or(true);
+        if already {
+            return false;
+        }
+        let (tx, tray_autosave) = {
+            let Some(desk) = self.desktop.as_mut() else {
+                return false;
+            };
+            desk.initialized = true;
+            (desk.tx.clone(), desk.tray_autosave.clone())
+        };
+
+        let mut init_warnings: Vec<String> = Vec::new();
+        let hotkey_specs = match desktop::hotkeys::specs_from_strings(
+            &self.model.state.settings.hotkey_save,
+            &self.model.state.settings.hotkey_star_save,
+            &self.model.state.settings.hotkey_restore,
+            &self.model.state.settings.hotkey_toggle_window,
+        ) {
+            Ok(specs) => specs,
+            Err(errs) => {
+                init_warnings.push(format!(
+                    "已保存的快捷键无效，已临时使用默认快捷键：{}",
+                    errs.join("；")
+                ));
+                desktop::hotkeys::default_specs()
+            }
+        };
+
+        let hotkeys = match desktop::hotkeys::HotkeyManager::new(tx.clone()) {
+            Ok(mut manager) => {
+                match manager.apply(&[], &hotkey_specs) {
+                    Ok(()) => desktop::logging::log(
+                        "hotkey.register",
+                        &format!("count={}", hotkey_specs.len()),
+                    ),
+                    Err(errs) => {
+                        init_warnings.push(format!(
+                            "全局热键注册失败：{}；应用仍可使用（窗口聚焦时 F8/Shift+F8 与界面按钮可用），可在设置中重新绑定后保存重试。",
+                            errs.join("；")
+                        ));
+                        desktop::logging::log("hotkey.register.err", &errs.join("；"));
+                    }
+                }
+                Some(manager)
+            }
+            Err(err) => {
+                init_warnings.push(format!(
+                    "全局热键不可用：{err}；应用仍可使用，可在设置中重新绑定后保存重试。"
+                ));
+                desktop::logging::log("hotkey.manager.err", &err);
+                None
+            }
+        };
+
+        let tray = match desktop::tray::TrayController::new_with_autosave(
+            tx,
+            desktop::tray::TRAY_TOOLTIP,
+            tray_autosave.as_str(),
+        ) {
+            Ok(controller) => {
+                desktop::logging::log(
+                    "tray.create",
+                    &format!("autosave_name={}", tray_autosave),
+                );
+                Some(controller)
+            }
+            Err(err) => {
+                init_warnings.push(format!(
+                    "系统托盘创建失败：{err}；主窗口与全局热键仍可使用。"
+                ));
+                desktop::logging::log("tray.create.err", &err);
+                None
+            }
+        };
+
+        let current_specs = hotkeys
+            .as_ref()
+            .map(|h| h.current().to_vec())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| hotkey_specs.clone());
+
+        if let Some(desk) = self.desktop.as_mut() {
+            desk.hotkeys = hotkeys;
+            desk.current_specs = current_specs;
+            desk.tray = tray;
+        }
+        for w in init_warnings {
+            self.model.add_integration_warning(w);
+        }
+        desktop::logging::log(
+            "startup.perf",
+            &format!("desktop_ready_ms={}", self.started_at.elapsed().as_millis()),
+        );
+        true
+    }
+
+    fn ensure_desktop_initialized(&mut self, cx: &mut Context<Self>) {
+        if self.ensure_desktop_initialized_sync() {
+            self.sync_tray(cx);
+            self.resume_hotkeys_if_idle();
+            cx.notify();
+        }
+    }
+
     fn start_system_theme_poll(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(1200))
                     .await;
-                let dark = platform::system_dark();
+                let dark = cx
+                    .background_executor()
+                    .spawn(async { platform::system_dark() })
+                    .await;
                 let updated = this.update(cx, |this, cx| {
                     if dark != this.system_dark {
                         this.system_dark = dark;
@@ -397,12 +560,48 @@ impl GraceApp {
                     .timer(Duration::from_millis(3_000))
                     .await;
                 tick_no = tick_no.wrapping_add(1);
+                let do_refresh = tick_no % 2 == 0;
+                let key_hint = this
+                    .read_with(cx, |this, _| this.model.state.active_key())
+                    .ok()
+                    .flatten();
+                let svc_probe = service.clone();
+                // Run process enumeration, disk profile scan and SQLite lookup
+                // off the UI foreground thread so idle polling never stalls
+                // painting or user input.
+                let (running, bg_profiles, last_auto) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let running = detect_game_running();
+                        let refreshed = if do_refresh {
+                            let profiles = svc_probe.refresh_profiles();
+                            let active = svc_probe.active_profile();
+                            Some((profiles, active))
+                        } else {
+                            None
+                        };
+                        let active_key = refreshed
+                            .as_ref()
+                            .and_then(|(_, a)| {
+                                a.as_ref().map(|p| {
+                                    ProfileKey::new(p.steam_id.clone(), p.filename.clone())
+                                })
+                            })
+                            .or(key_hint);
+                        let last_auto = active_key
+                            .as_ref()
+                            .and_then(|k| svc_probe.last_auto_at(k));
+                        (running, refreshed, last_auto)
+                    })
+                    .await;
                 let tick = this.update(cx, |this, cx| {
-                    if tick_no % 2 == 0 {
-                        let _ = this.model.refresh();
-                    }
-                    let running = detect_game_running();
-                    this.model.set_game_running(running);
+                    let profiles_changed = match bg_profiles {
+                        Some((profiles, active)) => {
+                            this.model.apply_background_profiles(profiles, active)
+                        }
+                        None => false,
+                    };
+                    let game_changed = this.model.set_game_running(running);
                     let st = &this.model.state;
                     let key = st.active_key();
                     // A user write / existing auto attempt owns the service:
@@ -410,23 +609,36 @@ impl GraceApp {
                     // pending and is redelivered after busy clears. Ticking and
                     // reporting QuietSkip here would silently swallow it.
                     if !st.busy.is_idle() || st.auto.attempt_in_flight {
-                        cx.notify();
+                        if profiles_changed || game_changed {
+                            if profiles_changed {
+                                this.sync_tray(cx);
+                            }
+                            cx.notify();
+                        }
                         return (AutoAction::None, key);
                     }
-                    let last_auto = key.as_ref().and_then(|k| service.last_auto_at(k));
                     let inputs = AutoTickInputs {
                         enabled: st.settings.auto_backup_enabled,
                         interval_minutes: st.settings.interval_minutes,
                         game_running: running,
                         now_ms: chrono::Utc::now().timestamp_millis(),
                         has_active_profile: st.active_profile.is_some(),
-                        save_exists: st.active_profile.as_ref().map(|p| p.on_disk).unwrap_or(false),
+                        save_exists: st
+                            .active_profile
+                            .as_ref()
+                            .map(|p| p.on_disk)
+                            .unwrap_or(false),
                         last_auto_at: last_auto,
                     };
                     let out = engine.tick(&inputs);
                     let retrying = out.status.is_retrying();
-                    this.model.set_auto_retrying(retrying);
-                    cx.notify();
+                    let retrying_changed = this.model.set_auto_retrying(retrying);
+                    if profiles_changed || game_changed || retrying_changed {
+                        if profiles_changed {
+                            this.sync_tray(cx);
+                        }
+                        cx.notify();
+                    }
                     (out.action, key)
                 });
                 let Ok((action, key)) = tick else { break };
@@ -775,7 +987,8 @@ impl GraceApp {
             || self.model.state.hotkey_capture.is_some()
             || self.model.state.journal.is_some()
             || self.model.state.export_confirm.is_some()
-            || self.model.state.export_selecting;
+            || self.model.state.export_selecting
+            || self.game_path_browsing;
         if real_overlay || self.model.state.note_editing.is_some() {
             desktop::logging::log("close", "main-close ignored while modal/input owns focus");
             return false;
@@ -1616,6 +1829,7 @@ impl GraceApp {
             );
         }
         if hotkeys_changed {
+            let _ = self.ensure_desktop_initialized_sync();
             let new_specs = match desktop::hotkeys::specs_from_strings(
                 &new.hotkey_save,
                 &new.hotkey_star_save,
@@ -2505,6 +2719,9 @@ impl GraceApp {
     }
 
     pub fn act_settings_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.game_path_browsing {
+            return;
+        }
         let discard_prompt = self
             .model
             .state
@@ -2699,6 +2916,9 @@ impl GraceApp {
     }
 
     pub fn act_settings_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.game_path_browsing {
+            return;
+        }
         // Defensive: while capturing a hotkey the save must not apply any OS
         // side effect; let the model reject it and surface its message.
         if self.model.is_settings_capturing() {
@@ -2895,12 +3115,16 @@ impl GraceApp {
         let Some(m) = self.model.state.settings_modal.as_ref() else {
             return false;
         };
-        !m.busy && self.model.state.hotkey_capture.is_none() && self.model.state.busy.is_idle()
+        !m.busy
+            && !self.game_path_browsing
+            && self.model.state.hotkey_capture.is_none()
+            && self.model.state.busy.is_idle()
     }
 
-    /// US-58 / 完整设置：`浏览文件` → native `GetOpenFileNameW` picker. Cancel
-    /// leaves the draft untouched; a picked path is normalized into the draft
-    /// (dirty) and mirrored back into the input.
+    /// US-58 / 完整设置：`浏览文件` → native `GetOpenFileNameW` picker.
+    ///
+    /// Runs on a dedicated STA worker thread so the Win32 modal message loop
+    /// never re-enters `&mut GraceApp` when GPUI foreground timers fire.
     pub fn act_settings_browse_game_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.settings_game_path_editable() {
             return;
@@ -2913,25 +3137,46 @@ impl GraceApp {
             .map(|m| m.draft.game_launch_path.clone())
             .unwrap_or_default();
         let hwnd = self.effective_hwnd(window);
-        match b5_platform::pick_game_file(hwnd, &current) {
-            Ok(Some(path)) => {
-                desktop::logging::log("settings.game_path.browse.ok", &path);
-                if self.model.set_game_launch_path_draft(path) {
-                    self.sync_game_path_input(window, cx);
-                    self.announce("已选择游戏启动文件");
-                    self.after_change(window, cx);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => {
-                desktop::logging::log("settings.game_path.browse.err", &e);
-                let msg = format!("选择启动文件失败：{e}");
-                self.model.show_notice(msg.clone(), ToastTone::Error);
-                self.announce(msg);
-                self.after_change(window, cx);
-            }
-        }
+        self.game_path_browsing = true;
         cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    b5_platform::run_picker_on_sta_thread(move || {
+                        b5_platform::pick_game_file(hwnd, &current)
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.game_path_browsing = false;
+                if !this.settings_game_path_editable() {
+                    cx.notify();
+                    return;
+                }
+                match picked {
+                    Ok(Some(path)) => {
+                        desktop::logging::log("settings.game_path.browse.ok", &path);
+                        if this.model.set_game_launch_path_draft(path) {
+                            this.sync_game_path_input(window, cx);
+                            this.announce("已选择游戏启动文件");
+                            this.after_change(window, cx);
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        desktop::logging::log("settings.game_path.browse.err", &e);
+                        let msg = format!("选择启动文件失败：{e}");
+                        this.model.show_notice(msg.clone(), ToastTone::Error);
+                        this.announce(msg);
+                        this.after_change(window, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// US-58 / 完整设置：`自动探测` → Steam library `start_protected_game.exe`
@@ -3168,20 +3413,39 @@ impl GraceApp {
             .last_export_dir
             .clone()
             .unwrap_or_else(b5_platform::default_export_dir);
-        // TEST-ONLY: when GV_B5_EXPORT_DIR is set (non-empty), skip the native
-        // directory picker and use that directory directly. Production runs
-        // (variable unset/empty) always show the real picker.
-        let test_dir = std::env::var("GV_B5_EXPORT_DIR")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let picked: Result<Option<PathBuf>, String> = match test_dir {
-            Some(dir) => Ok(Some(PathBuf::from(dir))),
-            None => {
-                let hwnd = self.effective_hwnd(window);
-                b5_platform::pick_export_dir(hwnd, &start)
-            }
-        };
+        // TEST-ONLY (debug or `--features test-hooks`): when GV_B5_EXPORT_DIR
+        // is set (non-empty), skip the native directory picker and use that
+        // directory directly. Standard release builds always show the picker
+        // on a dedicated STA worker thread so Win32's modal message loop never
+        // re-enters `&mut GraceApp`.
+        if let Some(dir) = platform::test_hook_env("GV_B5_EXPORT_DIR") {
+            self.finish_export_dir_pick(pick, Ok(Some(PathBuf::from(dir))), window, cx);
+            return;
+        }
+        let hwnd = self.effective_hwnd(window);
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    b5_platform::run_picker_on_sta_thread(move || {
+                        b5_platform::pick_export_dir(hwnd, &start)
+                    })
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.finish_export_dir_pick(pick, picked, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn finish_export_dir_pick(
+        &mut self,
+        pick: gracevault_app::model::ExportPick,
+        picked: Result<Option<PathBuf>, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let dest = match picked {
             Ok(Some(dir)) => dir,
             Ok(None) => {
@@ -3250,6 +3514,7 @@ impl GraceApp {
     }
 
     /// Alias used by older call sites / docs: same as [`Self::act_export_selected`].
+    #[allow(dead_code)]
     pub fn act_open_export_for_selected(
         &mut self,
         window: &mut Window,
@@ -3500,21 +3765,40 @@ impl Render for GraceApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.first_frame_logged {
             self.first_frame_logged = true;
-            eprintln!("GraceVault GPUI B2 first frame rendered");
+            let first_frame_ms = self.started_at.elapsed().as_millis();
+            desktop::logging::log(
+                "startup.perf",
+                &format!("first_frame_ms={first_frame_ms}"),
+            );
+            eprintln!("GraceVault GPUI first frame rendered ({first_frame_ms} ms)");
+            // Finish non-critical Win32 tray + global hotkey setup right after
+            // the first frame has flushed so startup remains snappy.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.ensure_desktop_initialized(cx);
+                });
+            })
+            .detach();
         }
         ui::render(self, window, cx)
     }
 }
 
 /// A tiny helper for UI modules that need the current busy label.
+#[allow(dead_code)]
 pub fn busy_label(state: &AppState) -> &'static str {
     state.busy.label()
 }
 
+#[allow(dead_code)]
 pub fn busy_is_restore(state: &AppState) -> bool {
     matches!(state.busy, Busy::Restoring | Busy::UndoingRestore)
 }
 
+#[allow(dead_code)]
 pub fn toast_tone_is_error(tone: ToastTone) -> bool {
     tone == ToastTone::Error
 }
