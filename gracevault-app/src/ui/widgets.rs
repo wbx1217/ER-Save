@@ -1,11 +1,92 @@
 //! Shared review-5 widgets. All colors/sizes come from `theme`; callbacks are
 //! supplied by the shell so these stay presentation-only.
 
+use std::time::Duration;
+
 use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+/// Default tooltip hover delay (snappy native desktop feel).
+pub const TOOLTIP_SHOW_DELAY: Duration = Duration::from_millis(320);
+
+struct TooltipView {
+    text: SharedString,
+    shortcut: Option<SharedString>,
+    p: Palette,
+}
+
+impl Render for TooltipView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.p;
+        let mut pill = div()
+            .id("gv-tooltip")
+            .role(Role::Tooltip)
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(7.))
+            .bg(p.toast_bg)
+            .border_1()
+            .border_color(if p.dark { p.line_strong } else { p.toast_bg })
+            .shadow(vec![
+                BoxShadow::new(px(0.), px(4.), p.shadow_toast.into()).blur_radius(px(12.)),
+            ])
+            .text_size(px(11.5))
+            .font_family(FONT_UI)
+            .font_weight(FontWeight::MEDIUM)
+            .line_height(relative(1.3))
+            .text_color(p.toast_text)
+            .whitespace_nowrap()
+            .child(self.text.clone());
+
+        if let Some(shortcut) = self.shortcut.clone() {
+            pill = pill.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .h(px(17.))
+                    .px(px(4.5))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(p.kbd_accent_border)
+                    .bg(p.kbd_accent_bg)
+                    .text_color(p.toast_text)
+                    .font_family(FONT_MONO)
+                    .text_size(px(9.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(relative(1.0))
+                    .child(shortcut),
+            );
+        }
+
+        // Small breathing margin around the pill so cursor-anchored or
+        // edge-flipped tooltips never crowd the pointer or viewport edge.
+        div().p(px(6.)).child(pill)
+    }
+}
+
+/// Build a semantic tooltip `AnyView` for GPUI's native `.tooltip(...)`.
+pub fn tooltip_view(text: impl Into<SharedString>, p: &Palette, cx: &mut App) -> AnyView {
+    tooltip_view_with_shortcut(text, None, p, cx)
+}
+
+/// Build a semantic tooltip `AnyView` with an optional trailing shortcut keycap.
+pub fn tooltip_view_with_shortcut(
+    text: impl Into<SharedString>,
+    shortcut: Option<SharedString>,
+    p: &Palette,
+    cx: &mut App,
+) -> AnyView {
+    let text: SharedString = text.into();
+    let p = *p;
+    cx.new(|_| TooltipView { text, shortcut, p }).into()
+}
 
 pub fn icon_el(name: IconName, size: f32, color: impl Into<Hsla>) -> AnyElement {
     Icon::new(name)
@@ -144,10 +225,13 @@ pub fn icon_button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let p_tip = *p;
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
+        .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| tooltip_view(label, &p_tip, cx))
         .flex()
         .items_center()
         .justify_center()

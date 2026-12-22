@@ -254,11 +254,21 @@ pub fn render(
                 .h(px(if compact_h { 24. } else { 26. })),
         );
     if has_query {
+        let p_tip = *p;
         search = search.child(
             div()
                 .id("search-clear")
                 .role(Role::Button)
                 .aria_label("清除搜索")
+                .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                .tooltip(move |_, cx| {
+                    widgets::tooltip_view_with_shortcut(
+                        "清除搜索",
+                        Some("Esc".into()),
+                        &p_tip,
+                        cx,
+                    )
+                })
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
@@ -359,12 +369,30 @@ pub fn render(
     let star_el = if can_save {
         star_button.into_any_element()
     } else {
-        star_button.a11y_disabled(true).into_any_element()
+        let p_tip = *p;
+        let reason: SharedString = disabled_reason.into();
+        star_button
+            .when(!reason.is_empty(), move |d| {
+                let r = reason.clone();
+                d.tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| widgets::tooltip_view(r.clone(), &p_tip, cx))
+            })
+            .a11y_disabled(true)
+            .into_any_element()
     };
     let save_el = if can_save {
         save_button.into_any_element()
     } else {
-        save_button.a11y_disabled(true).into_any_element()
+        let p_tip = *p;
+        let reason: SharedString = disabled_reason.into();
+        save_button
+            .when(!reason.is_empty(), move |d| {
+                let r = reason.clone();
+                d.tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| widgets::tooltip_view(r.clone(), &p_tip, cx))
+            })
+            .a11y_disabled(true)
+            .into_any_element()
     };
 
     div()

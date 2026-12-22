@@ -642,7 +642,14 @@ fn row_item(
         .when(selected, move |d| d.hover(move |s| s.bg(p.selected_hover)))
         .focus_visible(move |s| s.shadow(inset_focus_ring(p.focus)))
         .group(row_group.clone())
-        .on_click(cx.listener(move |this, _, window, cx| this.act_select(id, window, cx)));
+        .on_click(cx.listener(move |this, _, window, cx| this.act_select(id, window, cx)))
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                this.act_open_context_menu(id, ev.position, window, cx);
+                cx.stop_propagation();
+            }),
+        );
 
     // Column 1: HH:MM (local time).
     row = row.child(
@@ -776,6 +783,7 @@ fn row_item(
         } else {
             IconName::Star
         };
+        let p_tip = *p;
         row = row.child(
             div()
                 .id(format!("star-{id}"))
@@ -787,6 +795,8 @@ fn row_item(
                 } else {
                     Toggled::False
                 })
+                .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                .tooltip(move |_, cx| widgets::tooltip_view(star_hint, &p_tip, cx))
                 .focusable()
                 .tab_stop(true)
                 .cursor_pointer()
@@ -1040,11 +1050,14 @@ fn pager_arrow(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
     let fg = if enabled { p.text2 } else { p.text3 };
+    let p_tip = *p;
     div()
         .id(id)
         .role(Role::Button)
         .aria_label(label)
         .aria_description(description)
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(description, &p_tip, cx))
         .flex()
         .items_center()
         .justify_center()

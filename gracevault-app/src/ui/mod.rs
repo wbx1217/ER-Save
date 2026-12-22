@@ -9,9 +9,10 @@ pub mod topbar;
 pub mod widgets;
 
 use crate::app::GraceApp;
-use gracevault_app::model::{BannerTone, ToastTone, ViewKind};
+use gracevault_app::model::{BannerTone, ContextMenuAction, ToastTone, ViewKind};
 use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
-use gpui_kit::base::FocusTrapElement as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{A11yDisabledExt as _, FocusTrapElement as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -50,6 +51,10 @@ pub fn render(app: &mut GraceApp, window: &mut Window, cx: &mut Context<GraceApp
         .child(workspace(app, window, cx, &p, compact_w, compact_h));
 
     let mut root = root.child(body);
+
+    if let Some(menu) = render_context_menu(app, window, cx, &p) {
+        root = root.child(menu);
+    }
 
     if let Some(overlay) = modals::render_overlays(app, window, cx, &p, compact_w, compact_h) {
         let trapped = div()
@@ -133,6 +138,11 @@ fn workspace(
                 .flex_1()
                 .min_h(px(0.))
                 .overflow_y_scroll()
+                .on_scroll(cx.listener(|this, _, _, cx| {
+                    if this.model.state.context_menu.is_some() {
+                        this.act_close_context_menu(cx);
+                    }
+                }))
                 .px(px(if compact_w { 6. } else { 8. }))
                 .pb(px(if compact_w { 2. } else { 4. }))
                 .child(list::render_rows(
@@ -355,6 +365,224 @@ fn render_banner(
         ));
     }
     Some(col)
+}
+
+fn context_menu_icon(action: ContextMenuAction, starred: bool) -> IconName {
+    match action {
+        ContextMenuAction::Restore => IconName::RotateCcw,
+        ContextMenuAction::ToggleStar => {
+            if starred {
+                IconName::StarFill
+            } else {
+                IconName::Star
+            }
+        }
+        ContextMenuAction::EditNote => IconName::Pencil,
+        ContextMenuAction::InspectJournal => IconName::BookOpen,
+        ContextMenuAction::Export => IconName::FolderOpen,
+        ContextMenuAction::Delete => IconName::Trash,
+        ContextMenuAction::Rescue => IconName::RotateCcw,
+        ContextMenuAction::Purge => IconName::Trash,
+    }
+}
+
+fn context_menu_shortcut(action: ContextMenuAction) -> Option<&'static str> {
+    match action {
+        ContextMenuAction::EditNote => Some("F2"),
+        ContextMenuAction::Delete | ContextMenuAction::Purge => Some("Del"),
+        _ => None,
+    }
+}
+
+fn render_context_menu(
+    app: &GraceApp,
+    window: &Window,
+    cx: &mut Context<GraceApp>,
+    p: &Palette,
+) -> Option<AnyElement> {
+    let cm = app.model.state.context_menu?;
+    if app.model.state.has_blocking_overlay() {
+        return None;
+    }
+    let items = app.model.context_menu_items(cm.snapshot_id);
+    if items.is_empty() {
+        return None;
+    }
+
+    let snapshot_id = cm.snapshot_id;
+    let is_starred = app
+        .model
+        .record(snapshot_id)
+        .map(|r| r.starred)
+        .unwrap_or(false);
+
+    // Compute exact menu height so right/bottom viewport edge flipping never clips.
+    let menu_w = 192.0_f32;
+    let sep_count = items
+        .iter()
+        .enumerate()
+        .filter(|(idx, item)| *idx > 0 && item.separator_before)
+        .count();
+    let menu_h = 12.0 + (items.len() as f32) * 30.0 + (sep_count as f32) * 9.0;
+
+    let vp = window.viewport_size();
+    let vw = f32::from(vp.width);
+    let vh = f32::from(vp.height);
+    let margin = 8.0_f32;
+
+    let raw_x = cm.x_px as f32;
+    let raw_y = cm.y_px as f32;
+    let max_x = (vw - menu_w - margin).max(margin);
+    let max_y = (vh - menu_h - margin).max(margin);
+    let x = if raw_x + menu_w + margin <= vw {
+        raw_x.clamp(margin, max_x)
+    } else {
+        (raw_x - menu_w).clamp(margin, max_x)
+    };
+    let y = if raw_y + menu_h + margin <= vh {
+        raw_y.clamp(margin, max_y)
+    } else {
+        (raw_y - menu_h).clamp(margin, max_y)
+    };
+
+    let mut menu = div()
+        .id("snapshot-context-menu")
+        .role(Role::Menu)
+        .aria_label("快照快捷菜单")
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(menu_w))
+        .p(px(5.))
+        .rounded(px(10.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line_strong)
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(8.), p.shadow_toast.into()).blur_radius(px(24.)),
+            BoxShadow::new(px(0.), px(2.), p.shadow_panel.into()).blur_radius(px(6.)),
+        ])
+        .flex()
+        .flex_col()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 && item.separator_before {
+            menu = menu.child(div().w_full().h(px(1.)).my(px(4.)).bg(p.line));
+        }
+        let action = item.action;
+        let enabled = item.enabled;
+        let danger = item.danger;
+        let icon = context_menu_icon(action, is_starred);
+        let shortcut = context_menu_shortcut(action);
+        let fg = if !enabled {
+            p.text3
+        } else if danger {
+            p.danger
+        } else {
+            p.text
+        };
+        let icon_color = if !enabled {
+            p.text3
+        } else if danger {
+            p.danger
+        } else if action == ContextMenuAction::ToggleStar && is_starred {
+            p.gold
+        } else {
+            p.text2
+        };
+        let hover_bg = if danger { p.danger_soft } else { p.hover };
+        let active_bg = if danger {
+            p.danger_soft_hover
+        } else {
+            p.selected
+        };
+        let focus_c = p.focus;
+
+        let on_click = cx.listener(move |this, _, window, cx| {
+            cx.stop_propagation();
+            this.act_context_menu_action(snapshot_id, action, window, cx);
+        });
+
+        let mut row = div()
+            .id(format!("ctx-item-{idx}"))
+            .role(Role::MenuItem)
+            .aria_label(item.label)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(8.))
+            .w_full()
+            .h(px(30.))
+            .px(px(9.))
+            .rounded(px(7.))
+            .font_family(FONT_UI)
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .when(enabled, move |d| {
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(hover_bg))
+                    .active(move |s| s.bg(active_bg))
+                    .focus_visible(move |s| s.shadow(focus_ring(focus_c)))
+                    .on_click(on_click)
+            })
+            .when(!enabled, |d| d.opacity(0.48).cursor_default())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .min_w(px(0.))
+                    .child(widgets::icon_el(icon, 14., icon_color))
+                    .child(div().whitespace_nowrap().child(item.label)),
+            );
+
+        if let Some(hint) = shortcut {
+            row = row.child(
+                div()
+                    .flex_shrink_0()
+                    .font_family(FONT_MONO)
+                    .text_size(px(10.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if danger && enabled {
+                        p.danger.opacity(0.75)
+                    } else {
+                        p.text3
+                    })
+                    .child(hint),
+            );
+        }
+
+        menu = menu.child(row.a11y_disabled(!enabled));
+    }
+
+    Some(
+        div()
+            .id("context-menu-layer")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.act_close_context_menu(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.act_close_context_menu(cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_scroll(cx.listener(|this, _, _, cx| {
+                this.act_close_context_menu(cx);
+            }))
+            .child(menu)
+            .into_any_element(),
+    )
 }
 
 fn render_toast(
