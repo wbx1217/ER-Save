@@ -84,9 +84,10 @@ pub use gracevault_core::desktop::{
 pub use gracevault_core::elden::SaveProfile;
 pub use gracevault_core::service::{
     AppService, CurrentSavePreview, DeleteOutcome, ErrorKind, ExportOutcome, ProfileKey,
-    PruneSummary, PurgeOutcome, RescueOutcome, RestoreConfirm, RestoreOutcome, RestorePreview,
-    SaveLocation, SaveOutcome, ServiceConfig, ServiceError, ServiceEvent, SettingsApplyOutcome,
-    SettingsPreview, SnapshotData, SnapshotDetails, UndoDeleteOutcome, UndoOutcome,
+    PruneSummary, PurgeOutcome, RescueOutcome, RestoreConfirm, RestoreDelta, RestoreOutcome,
+    RestorePreview, SaveLocation, SaveOutcome, ServiceConfig, ServiceError, ServiceEvent,
+    SettingsApplyOutcome, SettingsPreview, SnapshotData, SnapshotDetails, UndoDeleteOutcome,
+    UndoOutcome, VaultStorageStats,
 };
 pub use gracevault_core::storage::{AppSettings, SnapshotRecord};
 pub use gracevault_core::view_model::{
@@ -156,6 +157,44 @@ pub fn format_playtime(secs: u32) -> String {
         (secs % 3600) / 60,
         secs % 60
     )
+}
+
+/// Signed integer delta formatted with an explicit leading `+` / `-` sign
+/// (`0` carries no sign). Handles `i64::MIN` without overflow.
+pub fn format_signed_i64(n: i64) -> String {
+    if n > 0 {
+        format!("+{n}")
+    } else if n < 0 {
+        format!("-{}", n.unsigned_abs())
+    } else {
+        "0".to_string()
+    }
+}
+
+/// Signed playtime delta formatted in idiomatic Chinese for the restore
+/// confirmation page (`+1 小时 30 分`, `-2 分钟`, `+45 秒`, `0 秒`).
+/// When the magnitude is at least one hour, sub-minute seconds are truncated
+/// to match the rest of the inspector UI.
+pub fn format_signed_playtime(delta_secs: i64) -> String {
+    if delta_secs == 0 {
+        return "0 秒".to_string();
+    }
+    let sign = if delta_secs > 0 { "+" } else { "-" };
+    let abs = delta_secs.unsigned_abs();
+    let hours = abs / 3600;
+    let minutes = (abs % 3600) / 60;
+    let seconds = abs % 60;
+    if hours > 0 && minutes > 0 {
+        format!("{sign}{hours} 小时 {minutes} 分")
+    } else if hours > 0 {
+        format!("{sign}{hours} 小时")
+    } else if minutes > 0 && seconds > 0 {
+        format!("{sign}{minutes} 分 {seconds} 秒")
+    } else if minutes > 0 {
+        format!("{sign}{minutes} 分钟")
+    } else {
+        format!("{sign}{seconds} 秒")
+    }
 }
 
 /// One-line meta used by the lightbox header: time · category · character/level
@@ -564,6 +603,19 @@ impl ConfirmState {
             .as_ref()
             .and_then(|p| p.current_error.as_deref())
     }
+
+    /// Structured progress difference (`target - current`) computed onto the
+    /// preview, or `None` while loading, in rebuild mode, or when the live save
+    /// could not be read.
+    pub fn delta(&self) -> Option<&RestoreDelta> {
+        self.preview.as_ref().and_then(|p| p.delta.as_ref())
+    }
+
+    /// True when restoring rolls back character level or playtime relative to
+    /// the current live save.
+    pub fn is_regression(&self) -> bool {
+        self.delta().map(|d| d.is_regression).unwrap_or(false)
+    }
 }
 
 /// `SuccessState` — the restore/rebuild/undo-restore success page.
@@ -733,6 +785,13 @@ pub struct SettingsModal {
     /// Unsaved sound change + close requested: the UI shows "放弃未保存的修改？"
     /// and calls `force_close_settings()` (confirm) or `cancel_discard_settings()`.
     pub confirm_discard: bool,
+    /// B7: read-only vault storage usage breakdown loaded asynchronously when
+    /// Settings opens or after a manual expired-recycle cleanup.
+    pub storage_stats: Option<VaultStorageStats>,
+    /// B7: true while a `service.storage_stats()` background query is in flight.
+    pub storage_stats_loading: bool,
+    /// B7: last error from `service.storage_stats()`, cleared on retry/reopen.
+    pub storage_stats_error: Option<String>,
 }
 
 impl SettingsModal {
@@ -1330,6 +1389,41 @@ pub enum SaveLocationFinish {
 }
 
 // ---------------------------------------------------------------------------
+// Batch 7: Context menu state & action eligibility
+// ---------------------------------------------------------------------------
+
+/// Actions offered by the snapshot row context menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContextMenuAction {
+    Restore,
+    ToggleStar,
+    EditNote,
+    InspectJournal,
+    Export,
+    Delete,
+    Rescue,
+    Purge,
+}
+
+/// One rendered row of the snapshot context menu.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContextMenuItem {
+    pub action: ContextMenuAction,
+    pub label: &'static str,
+    pub enabled: bool,
+    pub danger: bool,
+    pub separator_before: bool,
+}
+
+/// Active context menu anchor in window coordinates (pixels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ContextMenuState {
+    pub snapshot_id: i64,
+    pub x_px: i32,
+    pub y_px: i32,
+}
+
+// ---------------------------------------------------------------------------
 // AppState
 // ---------------------------------------------------------------------------
 
@@ -1390,6 +1484,10 @@ pub struct AppState {
     pub last_export_dir: Option<PathBuf>,
     /// Last successful export of this session.
     pub last_export: Option<ExportedFile>,
+    // --- B7: context menu --------------------------------------------------
+    /// Active row context menu (`None` = closed). Cleared automatically on
+    /// view/filter/search/page/profile/selection changes or when a modal opens.
+    pub context_menu: Option<ContextMenuState>,
     // --- feedback ----------------------------------------------------------
     pub toast: Option<ToastState>,
     pub undo_save: Option<UndoView>,
@@ -1439,6 +1537,7 @@ impl AppState {
             launch: LaunchState::default(),
             last_export_dir: None,
             last_export: None,
+            context_menu: None,
             toast: None,
             undo_save: None,
             undo_delete: None,
@@ -1577,6 +1676,143 @@ impl AppState {
     /// must pause global hotkey dispatch and ignore save/restore shortcuts.
     pub fn is_settings_capturing(&self) -> bool {
         self.hotkey_capture.is_some()
+    }
+
+    /// True while a modal dialog, popover overlay, or non-detail inspector
+    /// page is active (blocks opening a new row context menu).
+    pub fn has_blocking_overlay(&self) -> bool {
+        self.lightbox.is_some()
+            || self.purge_confirm.is_some()
+            || self.settings_modal.is_some()
+            || self.profile_menu.open
+            || self.close_confirm.is_some()
+            || self.shortcut_help_open
+            || self.hotkey_capture.is_some()
+            || self.journal.is_some()
+            || self.export_confirm.is_some()
+            || self.export_selecting
+            || !self.inspector.is_detail()
+    }
+
+    /// Compute the exact context menu items and enabled flags for `snapshot_id`
+    /// based on its row type (active snapshot, pinned active restore point, or
+    /// deleted row) and current busy/export states. Returns an empty `Vec` when
+    /// `snapshot_id` is not present in the active profile's loaded snapshots.
+    pub fn context_menu_items(&self, snapshot_id: i64) -> Vec<ContextMenuItem> {
+        let Some(record) = self.record(snapshot_id) else {
+            return Vec::new();
+        };
+        let busy = self.is_busy();
+        let exporting = self.export_in_flight();
+
+        if record.deleted {
+            vec![
+                ContextMenuItem {
+                    action: ContextMenuAction::Rescue,
+                    label: "救回快照",
+                    enabled: !busy && self.can_rescue(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::EditNote,
+                    label: "编辑备注",
+                    enabled: !busy && self.can_edit_note(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::InspectJournal,
+                    label: "查看角色与卷宗",
+                    enabled: !busy,
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::Purge,
+                    label: "彻底删除",
+                    enabled: !busy && self.can_purge(snapshot_id),
+                    danger: true,
+                    separator_before: true,
+                },
+            ]
+        } else if record.category == "pre_restore" {
+            vec![
+                ContextMenuItem {
+                    action: ContextMenuAction::Restore,
+                    label: "还原此还原点",
+                    enabled: !busy && self.can_restore(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::EditNote,
+                    label: "编辑备注",
+                    enabled: !busy && self.can_edit_note(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::InspectJournal,
+                    label: "查看角色与卷宗",
+                    enabled: !busy,
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::Delete,
+                    label: "移入回收站",
+                    enabled: !busy && self.can_delete(snapshot_id),
+                    danger: true,
+                    separator_before: true,
+                },
+            ]
+        } else {
+            vec![
+                ContextMenuItem {
+                    action: ContextMenuAction::Restore,
+                    label: "还原此快照",
+                    enabled: !busy && self.can_restore(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::ToggleStar,
+                    label: if record.starred { "取消收藏" } else { "收藏" },
+                    enabled: !busy && self.can_toggle_star(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::EditNote,
+                    label: "编辑备注",
+                    enabled: !busy && self.can_edit_note(snapshot_id),
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::InspectJournal,
+                    label: "查看角色与卷宗",
+                    enabled: !busy,
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::Export,
+                    label: "导出副本",
+                    enabled: !busy && !exporting,
+                    danger: false,
+                    separator_before: false,
+                },
+                ContextMenuItem {
+                    action: ContextMenuAction::Delete,
+                    label: "移入回收站",
+                    enabled: !busy && self.can_delete(snapshot_id),
+                    danger: true,
+                    separator_before: true,
+                },
+            ]
+        }
     }
 
     /// US-82: a dialog / inline editor / hotkey capture currently owns input, so
@@ -1841,6 +2077,9 @@ pub struct AppModel {
     f9_hint_token: Option<u64>,
     /// B5: token of the in-flight US-58 game launch (stale results ignored).
     pending_launch: Option<u64>,
+    /// B7: token of the in-flight `storage_stats` load for the open settings
+    /// modal (stale results after close/reopen/refresh are ignored).
+    pending_storage_stats: Option<u64>,
 }
 
 impl AppModel {
@@ -1877,6 +2116,7 @@ impl AppModel {
             pending_readonly: None,
             f9_hint_token: None,
             pending_launch: None,
+            pending_storage_stats: None,
         };
         // Startup notices (auto cleanup, profile fallback, ...) -> banner.
         let notice = model.collect_notices();
@@ -2079,6 +2319,11 @@ impl AppModel {
                     .view
                     .reconcile_keep_selection(&self.state.view_inputs);
                 self.state.output = out;
+                if let Some(cm) = self.state.context_menu {
+                    if self.state.view_item(cm.snapshot_id).is_none() {
+                        self.state.context_menu = None;
+                    }
+                }
                 let was_failed = self.reload_failed;
                 self.reload_failed = false;
                 if self
@@ -2119,6 +2364,7 @@ impl AppModel {
         self.state.note_editing = None;
         self.state.note_error = None;
         self.state.lightbox = None;
+        self.state.context_menu = None;
         self.pending_preview = None;
     }
 
@@ -2146,10 +2392,12 @@ impl AppModel {
         self.state.shortcut_help_open = false;
         self.state.hotkey_capture = None;
         self.state.hotkey_capture_error = None;
+        self.state.context_menu = None;
         self.state.profile_menu = ProfileMenuState::default();
         self.pending_readonly = None;
         self.pending_preview = None;
         self.pending_job = None;
+        self.pending_storage_stats = None;
         self.f9_hint_token = None;
         if clear_feedback {
             self.state.toast = None;
@@ -2671,6 +2919,136 @@ impl AppModel {
         ok
     }
 
+    /// Move selection by `delta` (`-1` up/previous, `+1` down/next) across the
+    /// visible filtered snapshot list.
+    ///
+    /// In paginated views (`All` / `Starred`, 6 items per page), moving past
+    /// the last item of page `p` advances to page `p + 1` and selects its first
+    /// item; moving before the first item of page `p` goes to page `p - 1` and
+    /// selects its last item; clamped cleanly at the very first/last item of
+    /// the view. In `Recycle`, moves linearly through `output.items`. Returns
+    /// `false` without mutating state when empty, `delta == 0`, or already at
+    /// the boundary.
+    pub fn select_adjacent(&mut self, delta: isize) -> bool {
+        if delta == 0 || self.state.output.items.is_empty() {
+            return false;
+        }
+        let total = self.state.output.page_info.total;
+        if total == 0 {
+            return false;
+        }
+        let Some(cur_filtered) = self.state.output.selected_filtered_index else {
+            return false;
+        };
+        let next_filtered = (cur_filtered as isize + delta)
+            .clamp(0, (total - 1) as isize) as usize;
+        if next_filtered == cur_filtered {
+            return false;
+        }
+        let paginated = self.state.output.page_info.paginated;
+        let page_size = self.state.output.page_info.page_size;
+        let (next_page, pos_in_page) = if paginated && page_size > 0 {
+            (next_filtered / page_size, next_filtered % page_size)
+        } else {
+            (0, next_filtered)
+        };
+        let target_id = if next_page == self.state.output.page_info.page {
+            match self.state.output.items.get(pos_in_page) {
+                Some(item) => item.snapshot.id,
+                None => return false,
+            }
+        } else {
+            let mut probe = self.state.view.clone();
+            probe.page = next_page;
+            probe.selected_id = None;
+            let page_out = view_model::render(&self.state.view_inputs, &probe);
+            match page_out.items.get(pos_in_page) {
+                Some(item) => item.snapshot.id,
+                None => return false,
+            }
+        };
+        self.state.view.page = next_page;
+        self.state.view.selected_id = Some(target_id);
+        let out = self.state.view.reconcile(&self.state.view_inputs);
+        self.state.output = out;
+        self.clear_transient();
+        self.touch();
+        true
+    }
+
+    /// Jump selection to the first (`first == true`, `Home`) or last
+    /// (`first == false`, `End`) item on the current visible page. Returns
+    /// `false` when the page is empty or that item is already selected.
+    pub fn select_page_edge(&mut self, first: bool) -> bool {
+        let target = if first {
+            self.state.output.items.first()
+        } else {
+            self.state.output.items.last()
+        };
+        let Some(target_id) = target.map(|item| item.snapshot.id) else {
+            return false;
+        };
+        if self.state.output.selected_id == Some(target_id) {
+            return false;
+        }
+        self.state.view.selected_id = Some(target_id);
+        let out = self.state.view.reconcile(&self.state.view_inputs);
+        self.state.output = out;
+        self.clear_transient();
+        self.touch();
+        true
+    }
+
+    // -----------------------------------------------------------------------
+    // B7: Context menu
+    // -----------------------------------------------------------------------
+
+    /// Open the row context menu for `snapshot_id` at `(x_px, y_px)`.
+    ///
+    /// Rejects (without mutating state or bumping revision) when `snapshot_id`
+    /// is not on the currently visible page or when any modal/overlay is open.
+    /// Selects `snapshot_id` first if it is not already selected, closes any
+    /// active inline note editor, sets `state.context_menu`, and bumps revision.
+    pub fn open_context_menu(&mut self, snapshot_id: i64, x_px: i32, y_px: i32) -> bool {
+        if self.state.has_blocking_overlay() {
+            return false;
+        }
+        if self.state.view_item(snapshot_id).is_none() {
+            return false;
+        }
+        if self.selected_id() != Some(snapshot_id) {
+            let ok = self.state.view.select(&self.state.view_inputs, snapshot_id);
+            if !ok {
+                return false;
+            }
+            let out = self.state.view.reconcile(&self.state.view_inputs);
+            self.state.output = out;
+        }
+        self.state.note_editing = None;
+        self.state.note_error = None;
+        self.state.context_menu = Some(ContextMenuState {
+            snapshot_id,
+            x_px,
+            y_px,
+        });
+        self.touch();
+        true
+    }
+
+    /// Close the active row context menu. Returns `true` when one was open.
+    pub fn close_context_menu(&mut self) -> bool {
+        let had = self.state.context_menu.take().is_some();
+        if had {
+            self.touch();
+        }
+        had
+    }
+
+    /// Exact context menu items and enabled flags for `snapshot_id`.
+    pub fn context_menu_items(&self, snapshot_id: i64) -> Vec<ContextMenuItem> {
+        self.state.context_menu_items(snapshot_id)
+    }
+
     /// Reveal a row wherever it lives (active -> `All` / current `Starred`;
     /// recycle rows -> `Recycle`), clearing query/filter and jumping to its
     /// page. Returns `false` for an unknown id (state untouched).
@@ -2759,6 +3137,7 @@ impl AppModel {
         self.state.note_editing = None;
         self.state.note_error = None;
         self.state.lightbox = None;
+        self.state.context_menu = None;
         let token = self.next_token();
         self.state.busy = Busy::Saving;
         self.pending_job = Some(token);
@@ -2932,6 +3311,7 @@ impl AppModel {
         }
         match self.service.toggle_star(id) {
             Ok(updated) => {
+                self.state.context_menu = None;
                 let _ = self.reload();
                 self.state.last_error = None;
                 let text = if updated.starred {
@@ -2985,6 +3365,7 @@ impl AppModel {
             self.state.inspector = Inspector::Detail;
         }
         self.state.lightbox = None;
+        self.state.context_menu = None;
         self.state.note_editing = Some(id);
         self.state.note_error = None;
         self.touch();
@@ -3087,6 +3468,7 @@ impl AppModel {
         }
         self.state.note_editing = None;
         self.state.note_error = None;
+        self.state.context_menu = None;
         self.state.lightbox = Some(LightboxState {
             snapshot_id: id,
             title: display_title(&record).to_string(),
@@ -3834,6 +4216,7 @@ impl AppModel {
         self.state.note_editing = None;
         self.state.note_error = None;
         self.state.lightbox = None;
+        self.state.context_menu = None;
         self.state.purge_confirm = Some(PurgeConfirm {
             id,
             title: display_title(&record).to_string(),
@@ -3964,6 +4347,7 @@ impl AppModel {
         if self.state.profile_menu.open {
             return false;
         }
+        self.state.context_menu = None;
         self.state.profile_menu.open = true;
         self.state.profile_menu.readonly_error = None;
         self.touch();
@@ -4278,10 +4662,15 @@ impl AppModel {
                     confirm_prune: None,
                     busy: false,
                     confirm_discard: false,
+                    storage_stats: None,
+                    storage_stats_loading: false,
+                    storage_stats_error: None,
                 });
+                self.pending_storage_stats = None;
                 self.state.note_editing = None;
                 self.state.note_error = None;
                 self.state.lightbox = None;
+                self.state.context_menu = None;
                 self.state.purge_confirm = None;
                 // B4: only one overlay at a time; a close confirmation / help
                 // dialog / stale capture must never survive behind settings.
@@ -4357,6 +4746,7 @@ impl AppModel {
         };
         if action == 1 {
             self.state.settings_modal = None;
+            self.pending_storage_stats = None;
             self.state.hotkey_capture = None;
             self.state.hotkey_capture_error = None;
             self.touch();
@@ -4380,10 +4770,115 @@ impl AppModel {
             return false;
         }
         self.state.settings_modal = None;
+        self.pending_storage_stats = None;
         self.state.hotkey_capture = None;
         self.state.hotkey_capture_error = None;
         self.touch();
         true
+    }
+
+    // -----------------------------------------------------------------------
+    // B7: Async storage stats & manual expired recycle cleanup
+    // -----------------------------------------------------------------------
+
+    /// Start an async read-only `service.storage_stats()` load for the open
+    /// settings modal. Returns a generation token (`None` when the settings
+    /// modal is not open), sets `storage_stats_loading = true` and clears any
+    /// previous `storage_stats_error`.
+    pub fn begin_storage_stats(&mut self) -> Option<u64> {
+        self.state.settings_modal.as_ref()?;
+        let token = self.next_token();
+        self.pending_storage_stats = Some(token);
+        if let Some(m) = self.state.settings_modal.as_mut() {
+            m.storage_stats_loading = true;
+            m.storage_stats_error = None;
+        }
+        self.touch();
+        Some(token)
+    }
+
+    /// Complete an async `service.storage_stats()` load. Ignores stale tokens
+    /// (e.g. if the settings modal was closed/reopened or a newer refresh was
+    /// started). Returns `true` when stats were applied.
+    pub fn finish_storage_stats(
+        &mut self,
+        token: u64,
+        result: Result<VaultStorageStats, ServiceError>,
+    ) -> bool {
+        if self.pending_storage_stats != Some(token) {
+            return false;
+        }
+        if self.state.settings_modal.is_none() {
+            self.pending_storage_stats = None;
+            return false;
+        }
+        self.pending_storage_stats = None;
+        match result {
+            Ok(stats) => {
+                if let Some(m) = self.state.settings_modal.as_mut() {
+                    m.storage_stats = Some(stats);
+                    m.storage_stats_loading = false;
+                    m.storage_stats_error = None;
+                }
+                self.touch();
+                true
+            }
+            Err(e) => {
+                if let Some(m) = self.state.settings_modal.as_mut() {
+                    m.storage_stats_loading = false;
+                    m.storage_stats_error = Some(e.message.clone());
+                }
+                self.state.last_error = Some(e.message);
+                self.touch();
+                false
+            }
+        }
+    }
+
+    /// Complete a manual `service.cleanup_expired()` run triggered from
+    /// Settings. Reloads profiles/snapshots when `purged > 0`, pushes a clear
+    /// Chinese toast, and surfaces `OutcomeUncertain` errors as a persistent
+    /// error banner as well. Returns `true` on `Ok`.
+    pub fn finish_manual_cleanup(&mut self, result: Result<usize, ServiceError>) -> bool {
+        match result {
+            Ok(purged) => {
+                if purged > 0 {
+                    self.refresh_after_write();
+                    self.state.last_error = None;
+                    self.push_toast(
+                        format!("已清理 {purged} 项超过 30 天的回收站快照"),
+                        None,
+                        ToastTone::Success,
+                    );
+                } else {
+                    let _ = self.drain_warnings();
+                    self.state.last_error = None;
+                    self.push_toast(
+                        "回收站中没有已过期的快照".to_string(),
+                        None,
+                        ToastTone::Info,
+                    );
+                }
+                self.touch();
+                true
+            }
+            Err(e) => {
+                if e.kind == ErrorKind::OutcomeUncertain {
+                    let _ = self.reload();
+                    let _ = self.collect_notices();
+                    let _ = self.drain_warnings();
+                    self.state.banner = Some(Banner {
+                        tone: BannerTone::Error,
+                        title: "清理过期快照结果不确定".to_string(),
+                        message: e.message.clone(),
+                    });
+                }
+                self.state.last_error = Some(e.message.clone());
+                self.push_toast(e.message, None, ToastTone::Error);
+                self.touch();
+                false
+            }
+        }
     }
 
     /// Stay in the settings modal after the unsaved-changes prompt.
@@ -4733,6 +5228,7 @@ impl AppModel {
                     self.state.auto.failure_notified = false;
                 }
                 self.state.settings_modal = None;
+                self.pending_storage_stats = None;
                 self.state.hotkey_capture = None;
                 self.state.hotkey_capture_error = None;
                 self.state.last_error = None;
@@ -4941,6 +5437,7 @@ impl AppModel {
         {
             return false;
         }
+        self.state.context_menu = None;
         self.state.close_confirm = Some(CloseConfirmState::default());
         self.touch();
         true
@@ -5059,6 +5556,7 @@ impl AppModel {
         {
             return false;
         }
+        self.state.context_menu = None;
         self.state.shortcut_help_open = true;
         self.touch();
         true
@@ -5290,7 +5788,54 @@ impl AppModel {
             self.touch();
             return None;
         };
+        self.arm_journal_modal(target)
+    }
+
+    /// Open the journal modal for an explicit `snapshot_id` (including deleted
+    /// recycle-bin rows, since `service.inspect_snapshot` is strictly read-only
+    /// and supports inspecting deleted rows).
+    pub fn open_journal_for(&mut self, snapshot_id: i64) -> Option<JournalJob> {
+        if self.state.journal.is_some() {
+            return None;
+        }
+        if !self.state.busy.is_idle() {
+            self.push_toast(
+                "正在处理其他操作，请稍候再查看卷宗".to_string(),
+                None,
+                ToastTone::Info,
+            );
+            self.touch();
+            return None;
+        }
+        if self.state.lightbox.is_some()
+            || self.state.purge_confirm.is_some()
+            || self.state.settings_modal.is_some()
+            || self.state.profile_menu.open
+            || self.state.close_confirm.is_some()
+            || self.state.shortcut_help_open
+            || self.state.hotkey_capture.is_some()
+            || self.state.note_editing.is_some()
+            || self.state.export_confirm.is_some()
+            || self.state.export_busy.is_some()
+            || self.state.export_selecting
+        {
+            return None;
+        }
+        let Some(target) = self.record(snapshot_id).cloned() else {
+            self.push_toast(
+                "暂无可查看的快照，请先保存或还原一次".to_string(),
+                None,
+                ToastTone::Info,
+            );
+            self.touch();
+            return None;
+        };
+        self.arm_journal_modal(target)
+    }
+
+    fn arm_journal_modal(&mut self, target: SnapshotRecord) -> Option<JournalJob> {
         let token = self.next_token();
+        self.state.context_menu = None;
         self.state.journal = Some(JournalModal {
             token,
             snapshot_id: target.id,
@@ -5487,6 +6032,7 @@ impl AppModel {
             }
         }
         let pick = self.export_candidate()?;
+        self.state.context_menu = None;
         self.state.export_selecting = true;
         self.state.last_error = None;
         self.touch();
