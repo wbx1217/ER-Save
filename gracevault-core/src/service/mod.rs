@@ -489,6 +489,7 @@ impl Inner {
 /// `Send` and `Sync` are guaranteed by construction.
 #[derive(Clone)]
 pub struct AppService {
+    vault_dir: PathBuf,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -567,6 +568,7 @@ impl AppService {
             }
         };
 
+        let vault_dir = config.vault_dir.clone();
         let mut inner = Inner {
             config,
             vault,
@@ -643,6 +645,7 @@ impl AppService {
         }
 
         Ok(Self {
+            vault_dir,
             inner: Arc::new(Mutex::new(inner)),
         })
     }
@@ -780,10 +783,10 @@ impl AppService {
 
     /// Root directory of the vault (`index.db`, `blobs/`, `thumbs/`).
     ///
-    /// Strictly read-only: never modifies SQLite, never bumps `state_version`,
-    /// and emits no events.
+    /// Strictly read-only and lock-free: never touches `Mutex<Inner>` or
+    /// SQLite, never bumps `state_version`, and emits no events.
     pub fn vault_dir(&self) -> PathBuf {
-        lock_inner(&self.inner).config.vault_dir.clone()
+        self.vault_dir.clone()
     }
 }
 

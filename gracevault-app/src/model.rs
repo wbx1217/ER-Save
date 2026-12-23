@@ -527,6 +527,7 @@ pub enum Busy {
     Deleting,
     Rescuing,
     Purging,
+    CleaningExpired,
     ApplyingSettings,
     UndoingSave,
     UndoingDelete,
@@ -551,6 +552,7 @@ impl Busy {
             Busy::Deleting => "正在删除…",
             Busy::Rescuing => "正在恢复…",
             Busy::Purging => "正在彻底删除…",
+            Busy::CleaningExpired => "正在清理过期快照…",
             Busy::ApplyingSettings => "正在保存设置…",
             Busy::UndoingSave => "正在撤销保存…",
             Busy::UndoingDelete => "正在撤销删除…",
@@ -1240,6 +1242,13 @@ pub struct PurgeJob {
     pub before_inputs: ViewInputs,
 }
 
+/// `begin_manual_cleanup` -> run `service.cleanup_expired()` on the background
+/// executor -> `finish_manual_cleanup(job, result)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CleanupJob {
+    pub token: u64,
+}
+
 // ---------------------------------------------------------------------------
 // Batch 5: journal (US-55), export (US-56), open location (US-57), launch (US-58)
 // ---------------------------------------------------------------------------
@@ -1690,6 +1699,7 @@ impl AppState {
             || self.hotkey_capture.is_some()
             || self.journal.is_some()
             || self.export_confirm.is_some()
+            || self.export_busy.is_some()
             || self.export_selecting
             || !self.inspector.is_detail()
     }
@@ -1724,7 +1734,7 @@ impl AppState {
                 ContextMenuItem {
                     action: ContextMenuAction::InspectJournal,
                     label: "查看角色与卷宗",
-                    enabled: !busy,
+                    enabled: !busy && !exporting,
                     danger: false,
                     separator_before: false,
                 },
@@ -1755,7 +1765,7 @@ impl AppState {
                 ContextMenuItem {
                     action: ContextMenuAction::InspectJournal,
                     label: "查看角色与卷宗",
-                    enabled: !busy,
+                    enabled: !busy && !exporting,
                     danger: false,
                     separator_before: false,
                 },
@@ -1793,7 +1803,7 @@ impl AppState {
                 ContextMenuItem {
                     action: ContextMenuAction::InspectJournal,
                     label: "查看角色与卷宗",
-                    enabled: !busy,
+                    enabled: !busy && !exporting,
                     danger: false,
                     separator_before: false,
                 },
@@ -2933,43 +2943,13 @@ impl AppModel {
         if delta == 0 || self.state.output.items.is_empty() {
             return false;
         }
-        let total = self.state.output.page_info.total;
-        if total == 0 {
+        let (changed, out) = self
+            .state
+            .view
+            .select_adjacent(&self.state.view_inputs, delta);
+        if !changed {
             return false;
         }
-        let Some(cur_filtered) = self.state.output.selected_filtered_index else {
-            return false;
-        };
-        let next_filtered = (cur_filtered as isize + delta)
-            .clamp(0, (total - 1) as isize) as usize;
-        if next_filtered == cur_filtered {
-            return false;
-        }
-        let paginated = self.state.output.page_info.paginated;
-        let page_size = self.state.output.page_info.page_size;
-        let (next_page, pos_in_page) = if paginated && page_size > 0 {
-            (next_filtered / page_size, next_filtered % page_size)
-        } else {
-            (0, next_filtered)
-        };
-        let target_id = if next_page == self.state.output.page_info.page {
-            match self.state.output.items.get(pos_in_page) {
-                Some(item) => item.snapshot.id,
-                None => return false,
-            }
-        } else {
-            let mut probe = self.state.view.clone();
-            probe.page = next_page;
-            probe.selected_id = None;
-            let page_out = view_model::render(&self.state.view_inputs, &probe);
-            match page_out.items.get(pos_in_page) {
-                Some(item) => item.snapshot.id,
-                None => return false,
-            }
-        };
-        self.state.view.page = next_page;
-        self.state.view.selected_id = Some(target_id);
-        let out = self.state.view.reconcile(&self.state.view_inputs);
         self.state.output = out;
         self.clear_transient();
         self.touch();
@@ -2980,19 +2960,16 @@ impl AppModel {
     /// (`first == false`, `End`) item on the current visible page. Returns
     /// `false` when the page is empty or that item is already selected.
     pub fn select_page_edge(&mut self, first: bool) -> bool {
-        let target = if first {
-            self.state.output.items.first()
-        } else {
-            self.state.output.items.last()
-        };
-        let Some(target_id) = target.map(|item| item.snapshot.id) else {
-            return false;
-        };
-        if self.state.output.selected_id == Some(target_id) {
+        if self.state.output.items.is_empty() {
             return false;
         }
-        self.state.view.selected_id = Some(target_id);
-        let out = self.state.view.reconcile(&self.state.view_inputs);
+        let (changed, out) = self
+            .state
+            .view
+            .select_page_edge(&self.state.view_inputs, first);
+        if !changed {
+            return false;
+        }
         self.state.output = out;
         self.clear_transient();
         self.touch();
@@ -4835,11 +4812,56 @@ impl AppModel {
         }
     }
 
+    /// Begin a manual `service.cleanup_expired()` write job triggered from
+    /// Settings. Refuses when another write, export, read-only command, or
+    /// settings operation is already in flight. Sets `state.busy =
+    /// Busy::CleaningExpired` and locks the open settings modal (`busy = true`)
+    /// until [`Self::finish_manual_cleanup`] runs with the matching token.
+    pub fn begin_manual_cleanup(&mut self) -> Option<CleanupJob> {
+        if !self.state.busy.is_idle()
+            || self.state.export_busy.is_some()
+            || self.state.export_selecting
+            || self.state.profile_menu.readonly_busy
+            || self
+                .state
+                .settings_modal
+                .as_ref()
+                .is_some_and(|m| m.busy)
+        {
+            return None;
+        }
+        let token = self.next_token();
+        self.clear_undo_affordances();
+        self.state.context_menu = None;
+        self.state.busy = Busy::CleaningExpired;
+        self.pending_job = Some(token);
+        if let Some(m) = self.state.settings_modal.as_mut() {
+            m.busy = true;
+        }
+        self.state.last_error = None;
+        self.touch();
+        Some(CleanupJob { token })
+    }
+
     /// Complete a manual `service.cleanup_expired()` run triggered from
-    /// Settings. Reloads profiles/snapshots when `purged > 0`, pushes a clear
-    /// Chinese toast, and surfaces `OutcomeUncertain` errors as a persistent
-    /// error banner as well. Returns `true` on `Ok`.
-    pub fn finish_manual_cleanup(&mut self, result: Result<usize, ServiceError>) -> bool {
+    /// Settings. Ignores mismatched/stale tokens, clears `Busy::CleaningExpired`
+    /// and unlocks the settings modal (if still open), reloads
+    /// profiles/snapshots when `purged > 0`, pushes a clear Chinese toast, and
+    /// surfaces `OutcomeUncertain` errors as a persistent error banner as well.
+    /// Returns `true` on `Ok`.
+    pub fn finish_manual_cleanup(
+        &mut self,
+        job: CleanupJob,
+        result: Result<usize, ServiceError>,
+    ) -> bool {
+        if self.pending_job != Some(job.token) {
+            return false;
+        }
+        self.pending_job = None;
+        self.state.busy = Busy::Idle;
+        if let Some(m) = self.state.settings_modal.as_mut() {
+            m.busy = false;
+        }
         match result {
             Ok(purged) => {
                 if purged > 0 {
@@ -5753,48 +5775,20 @@ impl AppModel {
     /// snapshot an Info notice `暂无可查看的快照，请先保存或还原一次` is pushed
     /// and `None` returned. Refuses to stack on another dialog / write.
     pub fn open_journal(&mut self) -> Option<JournalJob> {
-        if self.state.journal.is_some() {
-            return None;
-        }
-        if !self.state.busy.is_idle() {
-            self.push_toast(
-                "正在处理其他操作，请稍候再查看卷宗".to_string(),
-                None,
-                ToastTone::Info,
-            );
-            self.touch();
-            return None;
-        }
-        if self.state.lightbox.is_some()
-            || self.state.purge_confirm.is_some()
-            || self.state.settings_modal.is_some()
-            || self.state.profile_menu.open
-            || self.state.close_confirm.is_some()
-            || self.state.shortcut_help_open
-            || self.state.hotkey_capture.is_some()
-            || self.state.note_editing.is_some()
-            || self.state.export_confirm.is_some()
-            || self.state.export_busy.is_some()
-            || self.state.export_selecting
-        {
-            return None;
-        }
-        let Some(target) = self.journal_target() else {
-            self.push_toast(
-                "暂无可查看的快照，请先保存或还原一次".to_string(),
-                None,
-                ToastTone::Info,
-            );
-            self.touch();
-            return None;
-        };
-        self.arm_journal_modal(target)
+        self.open_journal_with_target(|this| this.journal_target())
     }
 
     /// Open the journal modal for an explicit `snapshot_id` (including deleted
     /// recycle-bin rows, since `service.inspect_snapshot` is strictly read-only
     /// and supports inspecting deleted rows).
     pub fn open_journal_for(&mut self, snapshot_id: i64) -> Option<JournalJob> {
+        self.open_journal_with_target(|this| this.record(snapshot_id).cloned())
+    }
+
+    fn open_journal_with_target(
+        &mut self,
+        resolve_target: impl FnOnce(&Self) -> Option<SnapshotRecord>,
+    ) -> Option<JournalJob> {
         if self.state.journal.is_some() {
             return None;
         }
@@ -5807,21 +5801,10 @@ impl AppModel {
             self.touch();
             return None;
         }
-        if self.state.lightbox.is_some()
-            || self.state.purge_confirm.is_some()
-            || self.state.settings_modal.is_some()
-            || self.state.profile_menu.open
-            || self.state.close_confirm.is_some()
-            || self.state.shortcut_help_open
-            || self.state.hotkey_capture.is_some()
-            || self.state.note_editing.is_some()
-            || self.state.export_confirm.is_some()
-            || self.state.export_busy.is_some()
-            || self.state.export_selecting
-        {
+        if self.state.has_blocking_overlay() || self.state.note_editing.is_some() {
             return None;
         }
-        let Some(target) = self.record(snapshot_id).cloned() else {
+        let Some(target) = resolve_target(self) else {
             self.push_toast(
                 "暂无可查看的快照，请先保存或还原一次".to_string(),
                 None,

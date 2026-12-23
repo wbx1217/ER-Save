@@ -281,6 +281,15 @@ pub enum ViewAction {
     /// Select a row on the currently visible page. Rows outside the visible
     /// page are rejected and the selection is left untouched.
     Select(i64),
+    /// Move selection by `delta` (`-1` previous, `+1` next) across the current
+    /// filtered list, crossing page boundaries in paginated views and clamping
+    /// cleanly at the first/last row (extreme deltas saturate without overflow).
+    SelectAdjacent(isize),
+    /// Jump selection to the first (`first == true`, Home) or last
+    /// (`first == false`, End) row of the currently visible page.
+    SelectPageEdge {
+        first: bool,
+    },
     /// Drop selection and return to `All / All / "" / page 0`; the first row of
     /// the new dataset (the newest snapshot) is then selected. Used for profile
     /// switches. With empty inputs the selection becomes `None`.
@@ -1328,15 +1337,12 @@ fn build_date_groups(items: &[ViewItem]) -> Vec<DateGroup> {
 // Rendering
 // ---------------------------------------------------------------------------
 
-/// Pure render: computes the visible page, counts and effective selection from
-/// `inputs` and `state` **without mutating** `state`. The state's `page` and
-/// `selected_id` may be out of date; the output already contains the clamped
-/// page and repaired selection. Call [`ViewState::reconcile`] to write those
-/// back.
-pub fn render(inputs: &ViewInputs, state: &ViewState) -> ViewOutput {
-    let resolved = Resolved::new(inputs);
-    let query = Query::new(&state.query);
-    let entries = filtered_entries(&resolved, state.kind, state.filter, &query);
+fn render_resolved<'a>(
+    resolved: &Resolved<'a>,
+    state: &ViewState,
+    query: &Query<'_>,
+    entries: &[(&'a ViewSnapshot, ItemSection)],
+) -> ViewOutput {
     let total = entries.len();
     let paginated = state.kind != ViewKind::Recycle;
 
@@ -1415,6 +1421,18 @@ pub fn render(inputs: &ViewInputs, state: &ViewState) -> ViewOutput {
         has_restore_point: resolved.restore_point.is_some(),
         restore_point_id: resolved.restore_point.map(|s| s.id),
     }
+}
+
+/// Pure render: computes the visible page, counts and effective selection from
+/// `inputs` and `state` **without mutating** `state`. The state's `page` and
+/// `selected_id` may be out of date; the output already contains the clamped
+/// page and repaired selection. Call [`ViewState::reconcile`] to write those
+/// back.
+pub fn render(inputs: &ViewInputs, state: &ViewState) -> ViewOutput {
+    let resolved = Resolved::new(inputs);
+    let query = Query::new(&state.query);
+    let entries = filtered_entries(&resolved, state.kind, state.filter, &query);
+    render_resolved(&resolved, state, &query, &entries)
 }
 
 /// Pure reducer: runs `action` against a cloned state and returns the new
@@ -1502,6 +1520,111 @@ impl ViewState {
         }
     }
 
+    /// Move selection by `delta` (`-1` previous, `+1` next) across the current
+    /// filtered list in a single pass. In paginated views (`All` / `Starred`),
+    /// crossing a page boundary updates `self.page` to the destination page.
+    /// Extreme deltas saturate cleanly without overflow. Returns `(changed,
+    /// output)` where `changed` is `false` when empty, `delta == 0`, or already
+    /// clamped at the boundary.
+    pub fn select_adjacent(&mut self, inputs: &ViewInputs, delta: isize) -> (bool, ViewOutput) {
+        let resolved = Resolved::new(inputs);
+        let query = Query::new(&self.query);
+        let entries = filtered_entries(&resolved, self.kind, self.filter, &query);
+        let total = entries.len();
+        let paginated = self.kind != ViewKind::Recycle;
+        let (cur_page, start, end) = if paginated {
+            let page_count = ((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1);
+            let page = self.page.min(page_count - 1);
+            let start = page * PAGE_SIZE;
+            let end = (start + PAGE_SIZE).min(total);
+            (page, start, end)
+        } else {
+            (0, 0, total)
+        };
+
+        if total == 0 {
+            self.page = 0;
+            self.selected_id = None;
+            let out = render_resolved(&resolved, self, &query, &entries);
+            return (false, out);
+        }
+
+        let cur_in_page = self
+            .selected_id
+            .and_then(|sel| entries[start..end].iter().position(|(s, _)| s.id == sel))
+            .unwrap_or(0);
+        let cur_filtered = start + cur_in_page;
+
+        let next_filtered = if delta < 0 {
+            cur_filtered.saturating_sub(delta.unsigned_abs())
+        } else {
+            cur_filtered
+                .saturating_add(delta as usize)
+                .min(total - 1)
+        };
+
+        if delta == 0 || next_filtered == cur_filtered {
+            self.page = cur_page;
+            self.selected_id = Some(entries[cur_filtered].0.id);
+            let out = render_resolved(&resolved, self, &query, &entries);
+            return (false, out);
+        }
+
+        self.page = if paginated {
+            next_filtered / PAGE_SIZE
+        } else {
+            0
+        };
+        self.selected_id = Some(entries[next_filtered].0.id);
+        let out = render_resolved(&resolved, self, &query, &entries);
+        (true, out)
+    }
+
+    /// Jump selection to the first (`first == true`) or last (`first == false`)
+    /// row of the currently visible page in a single pass. Returns `(changed,
+    /// output)` where `changed` is `false` when the page is empty or that row
+    /// is already selected.
+    pub fn select_page_edge(&mut self, inputs: &ViewInputs, first: bool) -> (bool, ViewOutput) {
+        let resolved = Resolved::new(inputs);
+        let query = Query::new(&self.query);
+        let entries = filtered_entries(&resolved, self.kind, self.filter, &query);
+        let total = entries.len();
+        let paginated = self.kind != ViewKind::Recycle;
+        let (cur_page, start, end) = if paginated {
+            let page_count = ((total + PAGE_SIZE - 1) / PAGE_SIZE).max(1);
+            let page = self.page.min(page_count - 1);
+            let start = page * PAGE_SIZE;
+            let end = (start + PAGE_SIZE).min(total);
+            (page, start, end)
+        } else {
+            (0, 0, total)
+        };
+
+        if start == end {
+            self.page = 0;
+            self.selected_id = None;
+            let out = render_resolved(&resolved, self, &query, &entries);
+            return (false, out);
+        }
+
+        let cur_in_page = self
+            .selected_id
+            .and_then(|sel| entries[start..end].iter().position(|(s, _)| s.id == sel))
+            .unwrap_or(0);
+        let cur_id = entries[start + cur_in_page].0.id;
+        let target_id = if first {
+            entries[start].0.id
+        } else {
+            entries[end - 1].0.id
+        };
+
+        self.page = cur_page;
+        self.selected_id = Some(target_id);
+        let changed = cur_id != target_id;
+        let out = render_resolved(&resolved, self, &query, &entries);
+        (changed, out)
+    }
+
     /// Apply one [`ViewAction`] and return the reconciled output.
     ///
     /// Page resets: switching kind, filter or query resets to page 0 (a
@@ -1554,6 +1677,8 @@ impl ViewState {
                 let _ = self.select(inputs, id);
                 self.reconcile(inputs)
             }
+            ViewAction::SelectAdjacent(delta) => self.select_adjacent(inputs, delta).1,
+            ViewAction::SelectPageEdge { first } => self.select_page_edge(inputs, first).1,
             ViewAction::Reset => {
                 *self = ViewState::default();
                 self.reconcile(inputs)

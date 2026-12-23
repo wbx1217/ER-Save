@@ -695,7 +695,8 @@ fn b7_context_menu_items_respects_busy_and_export_in_flight() {
     let active = h.seed_snapshot(&key, "活跃", "manual", false, 1);
     h.mm().reload();
 
-    // While an export job is in flight (not busy): Export is disabled, InspectJournal stays enabled.
+    // While an export job is in flight (not busy): Export and InspectJournal are
+    // both disabled, and has_blocking_overlay() blocks opening a new context menu.
     let pick = h.mm().begin_export_select().expect("begin_export_select");
     let export_dir = h.root.join("out");
     let target_path = export_dir.join(&pick.filename);
@@ -705,6 +706,8 @@ fn b7_context_menu_items_respects_busy_and_export_in_flight() {
     else {
         panic!("expected ExportStart::Started");
     };
+    assert!(h.m().state.has_blocking_overlay());
+    assert!(!h.mm().open_context_menu(active.id, 100, 100));
     let items_exporting = h.m().context_menu_items(active.id);
     let export_item = items_exporting
         .iter()
@@ -715,12 +718,13 @@ fn b7_context_menu_items_respects_busy_and_export_in_flight() {
         .find(|i| i.action == ContextMenuAction::InspectJournal)
         .unwrap();
     assert!(!export_item.enabled);
-    assert!(journal_item.enabled);
+    assert!(!journal_item.enabled);
     // Finish export to clean up.
     h.mm().finish_export(
         &ejob,
         Err(ServiceError::new(ErrorKind::Io, "cancelled")),
     );
+    assert!(!h.m().state.has_blocking_overlay());
 
     // While a write operation is busy (Busy::Saving): mutating actions & export disabled.
     let _sjob = h.mm().begin_save(false).expect("begin_save");
@@ -948,7 +952,7 @@ fn b7_storage_stats_async_lifecycle_error_and_stale_tokens() {
 }
 
 #[test]
-fn b7_finish_manual_cleanup_reloads_toasts_and_handles_errors() {
+fn b7_begin_and_finish_manual_cleanup_write_protocol_locks_and_reloads() {
     let mut h = Harness::with_profile("manual-cleanup");
     let key = Harness::key();
     let _keep = h.seed_snapshot(&key, "保留", "manual", false, 1);
@@ -958,21 +962,47 @@ fn b7_finish_manual_cleanup_reloads_toasts_and_handles_errors() {
     h.soft_delete(d2.id);
     h.mm().reload();
 
-    // Before 30 days: nothing expired.
+    // 1. Before 30 days: begin_manual_cleanup sets Busy::CleaningExpired,
+    // locks settings modal, refuses concurrent cleanup/save/close, and ignores stale tokens.
+    assert!(h.mm().open_settings());
+    let job0 = h.mm().begin_manual_cleanup().expect("cleanup job 0");
+    assert_eq!(h.m().state.busy, Busy::CleaningExpired);
+    assert_eq!(Busy::CleaningExpired.label(), "正在清理过期快照…");
+    assert!(h.m().is_busy());
+    assert!(h.m().state.settings_modal.as_ref().unwrap().busy);
+    // Duplicate cleanup, settings edit, settings close, and save are all refused while busy.
+    assert!(h.mm().begin_manual_cleanup().is_none());
+    assert!(!h.mm().set_sound_draft(false));
+    assert!(!h.mm().close_settings());
+    assert!(!h.mm().force_close_settings());
+    assert!(matches!(
+        h.mm().save_settings(),
+        SettingsSaveOutcome::Failed(_)
+    ));
+    // Stale token is ignored and leaves Busy::CleaningExpired intact.
+    assert!(!h.mm().finish_manual_cleanup(CleanupJob { token: job0.token + 999 }, Ok(0)));
+    assert_eq!(h.m().state.busy, Busy::CleaningExpired);
+    assert!(h.m().state.settings_modal.as_ref().unwrap().busy);
+
     let res0 = h.m().service().cleanup_expired();
     assert_eq!(res0.as_ref().ok().copied(), Some(0));
-    assert!(h.mm().finish_manual_cleanup(res0));
+    assert!(h.mm().finish_manual_cleanup(job0, res0));
+    assert_eq!(h.m().state.busy, Busy::Idle);
+    assert!(!h.m().state.settings_modal.as_ref().unwrap().busy);
     let toast = h.m().state.toast.as_ref().expect("info toast");
     assert_eq!(toast.text, "回收站中没有已过期的快照");
     assert_eq!(toast.tone, ToastTone::Info);
     assert_eq!(h.m().state.view_inputs.deleted.len(), 2);
 
-    // Advance 31 days -> both deleted rows expire.
+    // 2. Advance 31 days -> both deleted rows expire.
     h.advance_days(31);
-    assert!(h.mm().open_settings());
+    let job2 = h.mm().begin_manual_cleanup().expect("cleanup job 2");
+    assert_eq!(h.m().state.busy, Busy::CleaningExpired);
     let res2 = h.m().service().cleanup_expired();
     assert_eq!(res2.as_ref().ok().copied(), Some(2));
-    assert!(h.mm().finish_manual_cleanup(res2));
+    assert!(h.mm().finish_manual_cleanup(job2, res2));
+    assert_eq!(h.m().state.busy, Busy::Idle);
+    assert!(!h.m().state.settings_modal.as_ref().unwrap().busy);
     let toast = h.m().state.toast.as_ref().expect("success toast");
     assert_eq!(toast.text, "已清理 2 项超过 30 天的回收站快照");
     assert_eq!(toast.tone, ToastTone::Success);
@@ -987,11 +1017,17 @@ fn b7_finish_manual_cleanup_reloads_toasts_and_handles_errors() {
     assert_eq!(sm.storage_stats.as_ref().unwrap().recycle_count, 0);
     assert_eq!(sm.storage_stats.as_ref().unwrap().active_count, 1);
 
-    // Regular error pushes Error toast and updates last_error.
-    assert!(!h.mm().finish_manual_cleanup(Err(ServiceError::new(
-        ErrorKind::Storage,
-        "清理过期回收站快照失败：数据库锁定"
-    ))));
+    // 3. Regular error clears busy/settings lock, pushes Error toast and updates last_error.
+    let job_err = h.mm().begin_manual_cleanup().expect("cleanup job err");
+    assert!(!h.mm().finish_manual_cleanup(
+        job_err,
+        Err(ServiceError::new(
+            ErrorKind::Storage,
+            "清理过期回收站快照失败：数据库锁定"
+        ))
+    ));
+    assert_eq!(h.m().state.busy, Busy::Idle);
+    assert!(!h.m().state.settings_modal.as_ref().unwrap().busy);
     let toast = h.m().state.toast.as_ref().expect("error toast");
     assert_eq!(toast.tone, ToastTone::Error);
     assert!(toast.text.contains("数据库锁定"));
@@ -1000,11 +1036,42 @@ fn b7_finish_manual_cleanup_reloads_toasts_and_handles_errors() {
         Some("清理过期回收站快照失败：数据库锁定")
     );
 
-    // OutcomeUncertain sets an error banner too.
-    assert!(!h.mm().finish_manual_cleanup(Err(ServiceError::new(
-        ErrorKind::OutcomeUncertain,
-        "清理过期回收站快照结果不确定"
-    ))));
+    // 4. OutcomeUncertain sets an error banner and unlocks cleanly.
+    let job_unc = h.mm().begin_manual_cleanup().expect("cleanup job uncertain");
+    assert!(!h.mm().finish_manual_cleanup(
+        job_unc,
+        Err(ServiceError::new(
+            ErrorKind::OutcomeUncertain,
+            "清理过期回收站快照结果不确定"
+        ))
+    ));
+    assert_eq!(h.m().state.busy, Busy::Idle);
+    assert!(!h.m().state.settings_modal.as_ref().unwrap().busy);
     assert!(h.m().state.banner.is_some());
     assert_eq!(h.m().state.banner.as_ref().unwrap().tone, BannerTone::Error);
+    assert!(h.mm().close_settings());
+
+    // 5. Mutual exclusion: refused while export_busy, Busy::Saving, or readonly_busy.
+    let pick = h.mm().begin_export_select().expect("begin_export_select");
+    let export_dir = h.root.join("out");
+    let target_path = export_dir.join(&pick.filename);
+    let ExportStart::Started(ejob) =
+        h.mm()
+            .begin_export_target(&pick, export_dir, target_path, false)
+    else {
+        panic!("expected ExportStart::Started");
+    };
+    assert!(h.mm().begin_manual_cleanup().is_none());
+    h.mm().finish_export(&ejob, Err(ServiceError::new(ErrorKind::Io, "cancelled")));
+
+    let sjob = h.mm().begin_save(false).expect("begin_save");
+    assert!(h.mm().begin_manual_cleanup().is_none());
+    h.mm().finish_save(sjob, Err(ServiceError::new(ErrorKind::Io, "cancelled")));
+
+    let rjob = h.mm().toggle_readonly().expect("toggle_readonly");
+    assert!(h.m().state.profile_menu.readonly_busy);
+    assert!(h.mm().begin_manual_cleanup().is_none());
+    h.mm()
+        .finish_toggle_readonly(rjob, Err(ServiceError::new(ErrorKind::Io, "cancelled")));
+    assert!(!h.m().state.profile_menu.readonly_busy);
 }

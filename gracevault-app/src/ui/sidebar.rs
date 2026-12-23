@@ -396,11 +396,23 @@ pub fn render(
         );
         if active_profile.is_some() {
             let auto_text = app.model.auto_status_text();
+            let auto_tip: SharedString = if app.model.state.settings.auto_backup_enabled {
+                format!(
+                    "{auto_text}（每 {} 分钟定时备份，可在设置调整）",
+                    app.model.state.settings.interval_minutes
+                )
+                .into()
+            } else {
+                "自动备份已关闭，可在设置中开启".into()
+            };
+            let p_tip = *p;
             bottom = bottom.child(
                 div()
                     .id("profile-auto")
                     .role(Role::Status)
                     .aria_label(auto_text.clone())
+                    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| widgets::tooltip_view(auto_tip.clone(), &p_tip, cx))
                     .px(px(4.))
                     .w_full()
                     .text_size(px(10.5))
@@ -852,18 +864,19 @@ fn profile_card(
         format!("当前档案：{name}")
     };
 
-    if rail {
-        let readonly = profile.map(|pr| pr.is_readonly).unwrap_or(false);
-        let tip: SharedString = if has_profile {
-            if readonly {
-                format!("档案：{name} · 只读练 Boss（点击切换）").into()
-            } else {
-                format!("档案：{name}（点击切换）").into()
-            }
+    let readonly = profile.map(|pr| pr.is_readonly).unwrap_or(false);
+    let tip: SharedString = if has_profile {
+        if readonly {
+            format!("档案：{name} · 只读练 Boss（点击切换或调整）").into()
         } else {
-            "未发现存档（点击查看档案）".into()
-        };
-        let p_tip = *p;
+            format!("档案：{name}（点击切换档案或开启只读练 Boss）").into()
+        }
+    } else {
+        "未发现存档（点击查看档案）".into()
+    };
+    let p_tip = *p;
+
+    if rail {
         return div()
             .id("profile-card")
             .role(Role::Button)
@@ -900,6 +913,8 @@ fn profile_card(
         .id("profile-card")
         .role(Role::Button)
         .aria_label(format!("{aria}，打开档案切换"))
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
         .focusable()
         .tab_stop(true)
         .track_focus(handle)

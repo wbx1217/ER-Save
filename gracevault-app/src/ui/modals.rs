@@ -14,10 +14,9 @@ use crate::ui::inspector::{
 use crate::ui::widgets::{self, ButtonVariant};
 use gracevault_app::theme::{FONT_MONO, FONT_NUM, Palette};
 use gracevault_app::model::{
-    close_choice_label, close_confirm_body, close_confirm_title, close_remember_label,
-    CloseChoice, CloseConfirmState, ExportConfirmModal, HotkeyField, JournalModal,
-    LightboxState, PurgeConfirm, SettingsModal, SettingsPreview, VaultStorageStats,
-    CLOSE_BEHAVIOR_CHOICES,
+    close_choice_label, close_confirm_body, close_confirm_title, close_remember_label, Busy,
+    CloseChoice, CloseConfirmState, ExportConfirmModal, HotkeyField, JournalModal, LightboxState,
+    PurgeConfirm, SettingsModal, SettingsPreview, VaultStorageStats, CLOSE_BEHAVIOR_CHOICES,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
@@ -434,11 +433,14 @@ fn render_lightbox(
     app.ensure_thumb(lb.snapshot_id);
     let image = app.image(lb.snapshot_id);
 
+    let p_tip = *p;
     let close = div()
         .id("lightbox-close")
         .role(Role::Button)
         .aria_label("关闭预览")
         .aria_description("关闭大图")
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view("关闭 (Esc)", &p_tip, cx))
         .flex()
         .items_center()
         .justify_center()
@@ -815,56 +817,11 @@ fn render_storage_metrics(stats: &VaultStorageStats, p: &Palette) -> Div {
         format!("回收站 {} 项 · 无活跃还原点", stats.recycle_count)
     };
 
-    let mut disk_sub = div()
-        .flex()
-        .items_center()
-        .flex_wrap()
-        .gap(px(5.))
-        .w_full();
-    if stats.raw_total_bytes > 0 {
-        disk_sub = disk_sub.child(
-            div()
-                .text_size(px(10.5))
-                .line_height(px(15.))
-                .text_color(p.text3)
-                .child(format!("原始 {raw_total}")),
-        );
-        if savings > 0 {
-            disk_sub = disk_sub.child(
-                div()
-                    .px(px(6.))
-                    .py(px(1.))
-                    .rounded(px(5.))
-                    .bg(p.success_soft)
-                    .border_1()
-                    .border_color(p.success_border)
-                    .font_family(FONT_NUM)
-                    .text_size(px(10.))
-                    .line_height(px(14.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.success)
-                    .whitespace_nowrap()
-                    .child(format!("节省 {savings}%")),
-            );
-        } else {
-            disk_sub = disk_sub.child(
-                div()
-                    .font_family(FONT_NUM)
-                    .text_size(px(10.5))
-                    .line_height(px(15.))
-                    .text_color(p.text3)
-                    .child("节省 0%"),
-            );
-        }
+    let disk_sub_text = if stats.raw_total_bytes > 0 {
+        format!("快照原始总计 {raw_total}")
     } else {
-        disk_sub = disk_sub.child(
-            div()
-                .text_size(px(10.5))
-                .line_height(px(15.))
-                .text_color(p.text3)
-                .child("暂无快照数据"),
-        );
-    }
+        "暂无快照数据".to_string()
+    };
 
     let disk_tile = div()
         .flex()
@@ -894,7 +851,13 @@ fn render_storage_metrics(stats: &VaultStorageStats, p: &Palette) -> Div {
                 .text_color(p.text)
                 .child(total_disk),
         )
-        .child(disk_sub);
+        .child(
+            div()
+                .text_size(px(10.5))
+                .line_height(px(15.))
+                .text_color(p.text3)
+                .child(disk_sub_text),
+        );
 
     let count_tile = div()
         .flex()
@@ -933,6 +896,46 @@ fn render_storage_metrics(stats: &VaultStorageStats, p: &Palette) -> Div {
                 .child(recycle_note),
         );
 
+    let mut blob_group = div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(storage_breakdown_item(
+            "压缩后快照",
+            format_bytes(stats.stored_blob_bytes),
+            p,
+        ));
+    if stats.raw_total_bytes > 0 {
+        if savings > 0 {
+            blob_group = blob_group.child(
+                div()
+                    .px(px(6.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(p.success_soft)
+                    .border_1()
+                    .border_color(p.success_border)
+                    .font_family(FONT_NUM)
+                    .text_size(px(10.))
+                    .line_height(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.success)
+                    .whitespace_nowrap()
+                    .child(format!("快照压缩节省 {savings}%")),
+            );
+        } else {
+            blob_group = blob_group.child(
+                div()
+                    .font_family(FONT_NUM)
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .text_color(p.text3)
+                    .whitespace_nowrap()
+                    .child("快照压缩节省 0%"),
+            );
+        }
+    }
+
     let breakdown = div()
         .flex()
         .flex_wrap()
@@ -946,11 +949,7 @@ fn render_storage_metrics(stats: &VaultStorageStats, p: &Palette) -> Div {
         .bg(p.surface)
         .border_1()
         .border_color(p.line)
-        .child(storage_breakdown_item(
-            "压缩后快照",
-            format_bytes(stats.stored_blob_bytes),
-            p,
-        ))
+        .child(blob_group)
         .child(storage_breakdown_item(
             "缩略图",
             format_bytes(stats.thumb_bytes),
@@ -984,6 +983,7 @@ fn render_storage_card(
     p: &Palette,
     modal: &SettingsModal,
     locked: bool,
+    cleaning: bool,
     row_btn_h: f32,
 ) -> Stateful<Div> {
     let mut head = div()
@@ -1157,9 +1157,14 @@ fn render_storage_card(
     .a11y_disabled(locked);
 
     let cleanup_enabled = !locked && !modal.storage_stats_loading;
+    let cleanup_label = if cleaning {
+        "正在清理…"
+    } else {
+        "清理过期回收站"
+    };
     let cleanup = widgets::button(
         "settings-cleanup-expired",
-        "清理过期回收站",
+        cleanup_label,
         Some(IconName::Trash),
         ButtonVariant::Quiet,
         p,
@@ -2003,7 +2008,8 @@ fn render_settings_dialog(
                 .child(game_clear),
         );
 
-    let storage_block = render_storage_card(cx, p, modal, locked, row_btn_h);
+    let cleaning = app.model.state.busy == Busy::CleaningExpired;
+    let storage_block = render_storage_card(cx, p, modal, locked, cleaning, row_btn_h);
 
     let mut col = div()
         .flex()
@@ -2125,7 +2131,11 @@ fn render_settings_dialog(
     .tab_stop(!locked)
     .a11y_disabled(locked);
     let save_enabled = !locked && dirty;
-    let save_label = if busy { "正在保存…" } else { "保存" };
+    let save_label = if app.model.state.busy == Busy::ApplyingSettings {
+        "正在保存…"
+    } else {
+        "保存"
+    };
     let save = widgets::button(
         "settings-save",
         save_label,
@@ -2546,6 +2556,7 @@ fn render_close_confirm(
         .border_1()
         .border_color(p.gold_border)
         .child(widgets::icon_el(IconName::TriangleAlert, 18., p.gold));
+    let p_tip = *p;
     let close_x = action_button(
         "close-confirm-x",
         "×",
@@ -2557,6 +2568,8 @@ fn render_close_confirm(
         cx.listener(|this, _, window, cx| this.act_close_cancel(window, cx)),
     )
     .aria_label("取消关闭，返回应用")
+    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+    .tooltip(move |_, cx| widgets::tooltip_view("关闭 (Esc)", &p_tip, cx))
     .focusable()
     .tab_stop(true)
     .focus_visible(move |s| {
@@ -2776,6 +2789,7 @@ fn render_shortcut_help(
     let focus_color = p.focus_ring;
     let bindings = app.model.state.hotkey_bindings();
 
+    let p_tip = *p;
     let close_x = action_button(
         "shortcut-help-x",
         "×",
@@ -2787,6 +2801,8 @@ fn render_shortcut_help(
         cx.listener(|this, _, window, cx| this.act_shortcut_help_close(window, cx)),
     )
     .aria_label("关闭快捷键帮助")
+    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+    .tooltip(move |_, cx| widgets::tooltip_view("关闭 (Esc)", &p_tip, cx))
     .focusable()
     .tab_stop(true)
     .focus_visible(move |s| {
@@ -3003,6 +3019,7 @@ fn render_journal(
     let viewport_h = f32::from(window.viewport_size().height);
     let max_dialog_h = (viewport_h - 48.).max(320.);
 
+    let p_tip = *p;
     let close_x = action_button(
         "journal-x",
         "×",
@@ -3014,6 +3031,8 @@ fn render_journal(
         cx.listener(|this, _, window, cx| this.act_close_journal(window, cx)),
     )
     .aria_label("关闭卷宗")
+    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+    .tooltip(move |_, cx| widgets::tooltip_view("关闭 (Esc)", &p_tip, cx))
     .focusable()
     .tab_stop(true)
     .focus_visible(move |s| {
@@ -3648,6 +3667,7 @@ fn render_export_confirm(
         .border_1()
         .border_color(p.gold_border)
         .child(widgets::icon_el(IconName::TriangleAlert, 18., p.gold));
+    let p_tip = *p;
     let close_x = action_button(
         "export-confirm-x",
         "×",
@@ -3659,6 +3679,8 @@ fn render_export_confirm(
         cx.listener(|this, _, window, cx| this.act_export_confirm_cancel(window, cx)),
     )
     .aria_label("取消导出")
+    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+    .tooltip(move |_, cx| widgets::tooltip_view("关闭 (Esc)", &p_tip, cx))
     .focusable()
     .tab_stop(true)
     .focus_visible(move |s| {

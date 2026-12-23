@@ -831,18 +831,7 @@ impl GraceApp {
     // ------------------------------------------------------------------
 
     pub fn modal_open(&self) -> bool {
-        self.model.state.lightbox.is_some()
-            || self.model.state.purge_confirm.is_some()
-            || self.model.state.settings_modal.is_some()
-            || self.model.state.profile_menu.open
-            || self.model.state.close_confirm.is_some()
-            || self.model.state.shortcut_help_open
-            || self.model.state.hotkey_capture.is_some()
-            || self.model.state.journal.is_some()
-            || self.model.state.export_confirm.is_some()
-            || self.model.state.export_busy.is_some()
-            || self.model.state.export_selecting
-            || !self.model.state.inspector.is_detail()
+        self.model.state.has_blocking_overlay()
     }
 
     fn focus_restore_or_root(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2051,6 +2040,7 @@ impl GraceApp {
 
         if (mods.control || mods.platform) && key == "k" {
             if !self.modal_open() && self.model.state.settings_modal.is_none() {
+                self.model.close_context_menu();
                 // Ctrl+K leaves an in-progress note edit (discard like Esc)
                 // and selects the existing query so typing replaces it.
                 if self.model.state.note_editing.is_some() {
@@ -2099,6 +2089,7 @@ impl GraceApp {
             if !self.modal_open()
                 && !any_input_focused
                 && self.model.state.note_editing.is_none()
+                && self.model.state.context_menu.is_none()
             {
                 self.act_save(mods.shift, window, cx);
             }
@@ -2112,6 +2103,9 @@ impl GraceApp {
                 && !any_input_focused
                 && self.model.state.note_editing.is_none()
             {
+                if self.model.close_context_menu() {
+                    cx.notify();
+                }
                 self.search_input.update(cx, |state, cx| {
                     state.focus(window, cx);
                 });
@@ -2130,8 +2124,8 @@ impl GraceApp {
             return;
         }
         if self.modal_open()
-            || self.model.state.has_blocking_overlay()
             || self.model.state.note_editing.is_some()
+            || self.model.state.context_menu.is_some()
         {
             return;
         }
@@ -2201,6 +2195,21 @@ impl GraceApp {
                 window.prevent_default();
                 cx.stop_propagation();
             }
+            "enter" | "return" if no_mods => {
+                if !self.model.is_busy() && !self.model.export_in_flight() {
+                    if let Some(record) = self.model.selected_record().cloned() {
+                        if !record.deleted && self.model.can_restore(record.id) {
+                            self.act_restore_open(record.id, window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        } else if record.deleted {
+                            self.act_open_journal_for(record.id, window, cx);
+                            window.prevent_default();
+                            cx.stop_propagation();
+                        }
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -2237,7 +2246,7 @@ impl GraceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.model.close_context_menu();
+        let closed = self.model.close_context_menu();
         match action {
             ContextMenuAction::Restore => self.act_restore_open(snapshot_id, window, cx),
             ContextMenuAction::ToggleStar => self.act_star(snapshot_id, window, cx),
@@ -2254,6 +2263,9 @@ impl GraceApp {
             ContextMenuAction::Delete => self.act_delete(snapshot_id, window, cx),
             ContextMenuAction::Rescue => self.act_rescue(snapshot_id, window, cx),
             ContextMenuAction::Purge => self.act_purge_open(snapshot_id, window, cx),
+        }
+        if closed {
+            cx.notify();
         }
     }
 
@@ -3027,7 +3039,15 @@ impl GraceApp {
     }
 
     pub fn act_settings_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.game_path_browsing {
+        if self.game_path_browsing
+            || self.model.is_busy()
+            || self
+                .model
+                .state
+                .settings_modal
+                .as_ref()
+                .is_some_and(|m| m.busy)
+        {
             return;
         }
         // Defensive: while capturing a hotkey the save must not apply any OS
@@ -3370,11 +3390,13 @@ impl GraceApp {
         .detach();
     }
 
-    /// US-55: open the journal for the selected snapshot (deleted/missing
-    /// selection falls back to the newest visible snapshot of the profile).
-    /// With no snapshot an Info notice is shown and no modal opens.
-    pub fn act_open_journal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.model.open_journal() {
+    fn dispatch_journal_job(
+        &mut self,
+        job: Option<JournalJob>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match job {
             Some(job) => {
                 self.f9.reset();
                 self.focus_later(FocusAfter::JournalClose, cx);
@@ -3392,6 +3414,14 @@ impl GraceApp {
         }
     }
 
+    /// US-55: open the journal for the selected snapshot (deleted/missing
+    /// selection falls back to the newest visible snapshot of the profile).
+    /// With no snapshot an Info notice is shown and no modal opens.
+    pub fn act_open_journal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let job = self.model.open_journal();
+        self.dispatch_journal_job(job, window, cx);
+    }
+
     /// Open the journal modal for an explicit `snapshot_id` (including deleted
     /// recycle-bin rows from the snapshot context menu).
     pub fn act_open_journal_for(
@@ -3400,22 +3430,8 @@ impl GraceApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match self.model.open_journal_for(snapshot_id) {
-            Some(job) => {
-                self.f9.reset();
-                self.focus_later(FocusAfter::JournalClose, cx);
-                self.after_change(window, cx);
-                cx.notify();
-                self.run_journal_job(job, cx);
-            }
-            None => {
-                if let Some(t) = self.model.state.toast.as_ref() {
-                    self.announce(t.text.clone());
-                }
-                self.after_change(window, cx);
-                cx.notify();
-            }
-        }
+        let job = self.model.open_journal_for(snapshot_id);
+        self.dispatch_journal_job(job, window, cx);
     }
 
     /// US-55: detail action `角色与装备` — same modal / same action.
@@ -3869,9 +3885,11 @@ impl GraceApp {
     }
 
     /// Trigger an immediate expired recycle-bin cleanup (>30 days) on the
-    /// background executor, then refresh the displayed Settings storage stats.
+    /// background executor using the standard `begin_manual_cleanup` /
+    /// `finish_manual_cleanup` write protocol, then refresh the displayed
+    /// Settings storage stats if Settings is still open.
     pub fn act_cleanup_expired_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.is_busy()
+        if self.game_path_browsing
             || self
                 .model
                 .state
@@ -3881,9 +3899,9 @@ impl GraceApp {
         {
             return;
         }
-        // Mark stats as loading so the cleanup button stays disabled while
-        // the background sweep is running (preventing duplicate concurrent runs).
-        let _ = self.model.begin_storage_stats();
+        let Some(job) = self.model.begin_manual_cleanup() else {
+            return;
+        };
         let svc = self.model.service().clone();
         self.after_change(window, cx);
         cx.notify();
@@ -3902,11 +3920,13 @@ impl GraceApp {
                         desktop::logging::log("storage.cleanup_expired.err", &err.message);
                     }
                 }
-                let _ = this.model.finish_manual_cleanup(result);
+                let _ = this.model.finish_manual_cleanup(job, result);
                 if let Some(toast) = this.model.state.toast.as_ref() {
                     this.announce(toast.text.clone());
                 }
-                this.start_storage_stats_load(cx);
+                if this.model.state.settings_modal.is_some() {
+                    this.start_storage_stats_load(cx);
+                }
                 this.after_change(window, cx);
                 cx.notify();
             });

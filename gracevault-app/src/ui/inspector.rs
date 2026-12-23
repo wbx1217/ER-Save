@@ -1532,10 +1532,10 @@ fn restore_delta_block(delta: &RestoreDelta, p: &Palette, compact: bool) -> Opti
             ));
         }
         if delta.location_changed {
-            summary_parts.push("地点变化".to_string());
+            summary_parts.push("地点 已变化".to_string());
             pills = pills.child(delta_pill(
                 "地点",
-                "地点变化".to_string(),
+                "已变化".to_string(),
                 DeltaPillTone::Highlight,
                 is_regression,
                 p,

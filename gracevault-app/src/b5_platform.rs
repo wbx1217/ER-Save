@@ -692,9 +692,6 @@ fn pick_game_file_windows(parent_hwnd: isize, current: &str) -> Result<Option<St
     use std::ffi::OsString;
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::Foundation::HWND;
-    use windows_sys::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
-    };
     use windows_sys::Win32::UI::Controls::Dialogs::{
         CommDlgExtendedError, GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
         OFN_NODEREFERENCELINKS, OFN_PATHMUSTEXIST, OPENFILENAMEW,
@@ -703,13 +700,7 @@ fn pick_game_file_windows(parent_hwnd: isize, current: &str) -> Result<Option<St
     // Modern Windows hosts the Common Item Dialog inside `GetOpenFileNameW`,
     // which expects STA COM on the calling thread (especially when invoked off
     // the GPUI main thread to avoid nested-message-loop re-entrancy).
-    let hr = unsafe {
-        CoInitializeEx(
-            std::ptr::null(),
-            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
-        )
-    };
-    let com_initialized = hr >= 0;
+    let _com = modern_dialog::ComApartmentGuard::init_sta();
 
     let mut file_buf = vec![0u16; 1024];
     // Double-NUL-terminated filter pairs: label\0pattern\0...\0\0
@@ -755,10 +746,6 @@ fn pick_game_file_windows(parent_hwnd: isize, current: &str) -> Result<Option<St
     } else {
         0
     };
-    if com_initialized {
-        // SAFETY: balances the successful CoInitializeEx above.
-        unsafe { CoUninitialize() };
-    }
     if ok == 0 {
         // CommDlgExtendedError returns 0 when the user simply cancelled.
         if comm_err == 0 {

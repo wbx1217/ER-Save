@@ -3813,6 +3813,16 @@ impl Vault {
         let _ = self.conn.execute_batch("PRAGMA shrink_memory;");
     }
 
+    /// Sum actual disk bytes occupied by `index.db` and active WAL/SHM sidecars.
+    fn index_files_bytes(&self) -> u64 {
+        ["index.db", "index.db-wal", "index.db-shm"]
+            .iter()
+            .filter_map(|f| fs::metadata(self.root.join(f)).ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len())
+            .fold(0u64, u64::saturating_add)
+    }
+
     /// Read-only storage statistics across the entire vault: SQLite snapshot
     /// counts + logical raw total, combined with actual on-disk file sizes in
     /// `blobs/`, `thumbs/`, and `index.db` (with WAL/SHM sidecars if present).
@@ -3838,12 +3848,7 @@ impl Vault {
 
         let stored_blob_bytes = dir_file_bytes(&self.blobs_dir());
         let thumb_bytes = dir_file_bytes(&self.thumbs_dir());
-        let index_bytes: u64 = ["index.db", "index.db-wal", "index.db-shm"]
-            .iter()
-            .filter_map(|f| fs::metadata(self.root.join(f)).ok())
-            .filter(|m| m.is_file())
-            .map(|m| m.len())
-            .fold(0u64, u64::saturating_add);
+        let index_bytes = self.index_files_bytes();
 
         Ok(VaultStorageStats {
             active_count: active_count.max(0) as u64,
@@ -3876,11 +3881,7 @@ impl Vault {
                 |r| r.get(0),
             )
             .unwrap_or(0);
-        let db_bytes: u64 = ["index.db", "index.db-wal", "index.db-shm"]
-            .iter()
-            .filter_map(|f| fs::metadata(self.root.join(f)).ok())
-            .map(|m| m.len())
-            .sum();
+        let db_bytes = self.index_files_bytes();
         blob_bytes.max(0) as u64 + thumb_bytes.max(0) as u64 + db_bytes
     }
 }

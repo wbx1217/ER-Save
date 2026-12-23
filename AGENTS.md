@@ -65,7 +65,7 @@
   3. 在 `gracevault-app/src/app.rs` 接线，在 `ui/*` 渲染并维护 `FocusHandles` 焦点流转。
 - **修改列表/搜索/分页/计数/选中规则**：只改 `gracevault-core/src/view_model.rs`，同步补 `gracevault-core/tests/view_model_b1.rs`。
 - **修改自动备份或桌面策略**：纯规则放 `gracevault-core/src/{auto_backup,desktop}.rs`（测试在 `tests/{auto_b3,desktop_b4}.rs`），Win32 副作用放 `gracevault-app/src/desktop/` 或 `platform.rs`。
-- **测试套件分层约定**：`b1` 核心存储/服务/迁移/视图模型，`b2` 主界面控制器，`b3` 自动备份/HUD/缩略图，`b4` 桌面集成（托盘/热键/单实例/自启/关闭），`b5` 卷宗/导出/打开位置/启动游戏。存储故障注入通过 `storage::__test_fail_next_*` 线程局部钩子完成。
+- **测试套件分层约定**：`b1` 核心存储/服务/迁移/视图模型，`b2` 主界面控制器，`b3` 自动备份/HUD/缩略图，`b4` 桌面集成（托盘/热键/单实例/自启/关闭），`b5` 卷宗/导出/打开位置/启动游戏，`b7` 桌面体验升级（`b7_core` 存储统计/还原进度差，`model_b7` 键盘导航/右键菜单/清理与存储统计状态机）。存储故障注入通过 `storage::__test_fail_next_*` 线程局部钩子完成。
 
 ---
 
@@ -79,7 +79,7 @@ cargo test -p gracevault-core
 cargo test -p gracevault-app -- --test-threads=1
 
 # 仅跑无头控制器集成测试（跳过需 Win32 运行环境的 lib/bin 测试）
-cargo test -p gracevault-app --test model_b2 --test model_b3 --test model_b4 --test model_b5
+cargo test -p gracevault-app --test model_b2 --test model_b3 --test model_b4 --test model_b5 --test model_b7
 
 # 构建
 cargo build

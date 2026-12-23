@@ -498,7 +498,6 @@ fn render_context_menu(
         } else {
             p.selected
         };
-        let focus_c = p.focus;
 
         let on_click = cx.listener(move |this, _, window, cx| {
             cx.stop_propagation();
@@ -525,7 +524,6 @@ fn render_context_menu(
                 d.cursor_pointer()
                     .hover(move |s| s.bg(hover_bg))
                     .active(move |s| s.bg(active_bg))
-                    .focus_visible(move |s| s.shadow(focus_ring(focus_c)))
                     .on_click(on_click)
             })
             .when(!enabled, |d| d.opacity(0.48).cursor_default())

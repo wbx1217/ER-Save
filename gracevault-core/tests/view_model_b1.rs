@@ -2709,3 +2709,97 @@ fn rescued_old_restore_point_as_manual_is_active_and_not_numbered() {
     assert_eq!(query_ids(&inputs, ViewKind::All, "还原前"), vec![41]);
     assert_eq!(query_ids(&inputs, ViewKind::All, "手动"), vec![42, 41]);
 }
+
+// ---------------------------------------------------------------------------
+// 26. Keyboard list selection: SelectAdjacent & SelectPageEdge (B7)
+// ---------------------------------------------------------------------------
+
+#[test]
+fn select_adjacent_crosses_pages_saturates_extreme_deltas_and_handles_recycle() {
+    // 8 active rows => newest first: 8, 7, 6, 5, 4, 3 (page 0), 2, 1 (page 1).
+    let active: Vec<ViewSnapshot> = (1..=8).map(|id| snap(id, id * 100, "manual")).collect();
+    let rp = rp_snapshot(90, 50);
+    let deleted_rows = vec![
+        deleted(snap(101, 100, "manual"), 200),
+        deleted(snap(102, 100, "manual"), 300),
+    ];
+    let inputs = ViewInputs::new(active, Some(rp), deleted_rows);
+
+    let mut state = ViewState::default();
+    let out = state.reconcile(&inputs);
+    assert_eq!(out.page_info.page, 0);
+    assert_eq!(out.selected_id, Some(8));
+
+    // Clamped at top -> no change.
+    let (changed, out) = state.select_adjacent(&inputs, -1);
+    assert!(!changed);
+    assert_eq!(out.selected_id, Some(8));
+    assert_eq!(out.page_info.page, 0);
+
+    // Zero delta -> no change.
+    let (changed, out) = state.select_adjacent(&inputs, 0);
+    assert!(!changed);
+    assert_eq!(out.selected_id, Some(8));
+
+    // Jump to end of page 0 via SelectPageEdge { first: false }.
+    let out = state.apply_action(&inputs, ViewAction::SelectPageEdge { first: false });
+    assert_eq!(out.page_info.page, 0);
+    assert_eq!(out.selected_id, Some(3));
+    let (changed, _) = state.select_page_edge(&inputs, false);
+    assert!(!changed);
+
+    // Cross page 0 -> page 1 with +1.
+    let out = state.apply_action(&inputs, ViewAction::SelectAdjacent(1));
+    assert_eq!(out.page_info.page, 1);
+    assert_eq!(out.selected_id, Some(2));
+    assert_eq!(out.selected_filtered_index, Some(6));
+
+    // Extreme positive delta saturates cleanly to the last item without overflow.
+    let (changed, out) = state.select_adjacent(&inputs, isize::MAX);
+    assert!(changed);
+    assert_eq!(out.page_info.page, 1);
+    assert_eq!(out.selected_id, Some(1));
+    let (changed, _) = state.select_adjacent(&inputs, isize::MAX);
+    assert!(!changed);
+
+    // Cross page 1 -> page 0 back via -2.
+    let out = state.apply_action(&inputs, ViewAction::SelectAdjacent(-2));
+    assert_eq!(out.page_info.page, 0);
+    assert_eq!(out.selected_id, Some(3));
+
+    // Extreme negative delta saturates cleanly to the first item without overflow.
+    let (changed, out) = state.select_adjacent(&inputs, isize::MIN);
+    assert!(changed);
+    assert_eq!(out.page_info.page, 0);
+    assert_eq!(out.selected_id, Some(8));
+
+    // SelectPageEdge { first: true } when already first is a no-op; moving +1 then first=true jumps back.
+    let (changed, _) = state.select_page_edge(&inputs, true);
+    assert!(!changed);
+    let _ = state.apply_action(&inputs, ViewAction::SelectAdjacent(2));
+    assert_eq!(state.selected_id, Some(6));
+    let (changed, out) = state.select_page_edge(&inputs, true);
+    assert!(changed);
+    assert_eq!(out.selected_id, Some(8));
+
+    // Recycle view (unpaginated): [90 (RP), 102, 101].
+    let mut rstate = ViewState::for_view(ViewKind::Recycle);
+    let out = rstate.reconcile(&inputs);
+    assert_eq!(out.selected_id, Some(90));
+    let out = rstate.apply_action(&inputs, ViewAction::SelectAdjacent(1));
+    assert_eq!(out.page_info.page, 0);
+    assert_eq!(out.selected_id, Some(102));
+    let out = rstate.apply_action(&inputs, ViewAction::SelectPageEdge { first: false });
+    assert_eq!(out.selected_id, Some(101));
+    let out = rstate.apply_action(&inputs, ViewAction::SelectPageEdge { first: true });
+    assert_eq!(out.selected_id, Some(90));
+
+    // Empty inputs: both actions safely return changed=false and selected_id=None.
+    let mut empty_state = ViewState::default();
+    let (changed, out) = empty_state.select_adjacent(&ViewInputs::default(), 1);
+    assert!(!changed);
+    assert_eq!(out.selected_id, None);
+    let (changed, out) = empty_state.select_page_edge(&ViewInputs::default(), true);
+    assert!(!changed);
+    assert_eq!(out.selected_id, None);
+}
