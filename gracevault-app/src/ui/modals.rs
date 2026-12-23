@@ -74,6 +74,27 @@ fn scrim_layer(id: &'static str, p: &Palette, pad: f32) -> Stateful<Div> {
         .p(px(pad))
 }
 
+/// Lighter veil used for secondary dialogs stacked directly inside an existing
+/// modal layer (e.g. discard / prune / shortcut-help over Settings), so the
+/// underlying Settings modal remains clearly visible rather than blacked out.
+fn nested_scrim_layer(id: &'static str, p: &Palette, pad: f32) -> Stateful<Div> {
+    let veil = if p.dark {
+        rgba(0x00000059)
+    } else {
+        rgba(0x14141642)
+    };
+    div()
+        .id(id)
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(veil)
+        .occlude()
+        .p(px(pad))
+}
+
 // ---------------------------------------------------------------------------
 // Entry point
 // ---------------------------------------------------------------------------
@@ -87,21 +108,18 @@ pub fn render_overlays(
     compact_h: bool,
 ) -> Option<AnyElement> {
     // Stack shortcut-help cleanly ON TOP of the settings modal when opened
-    // from settings, rather than hiding settings behind it.
+    // from settings, attaching it directly inside `settings-layer` so the
+    // underlying settings dialog never unmounts or loses scroll position.
     if app.model.state.shortcut_help_open {
-        let help = render_shortcut_help(app, window, cx, p, compact_h);
         if let Some(modal) = app.model.state.settings_modal.clone() {
+            let help = render_shortcut_help(app, window, cx, p, compact_h, true);
             return Some(
-                div()
-                    .id("settings-help-stack")
-                    .absolute()
-                    .inset_0()
-                    .child(render_settings_dialog(app, window, cx, p, compact_h, &modal, true))
+                render_settings_dialog(app, window, cx, p, compact_h, &modal, true)
                     .child(help)
                     .into_any_element(),
             );
         }
-        return Some(help);
+        return Some(render_shortcut_help(app, window, cx, p, compact_h, false));
     }
     if let Some(lb) = app.model.state.lightbox.clone() {
         return Some(render_lightbox(app, window, cx, p, compact_h, &lb));
@@ -753,26 +771,18 @@ fn render_settings(
     modal: &SettingsModal,
 ) -> AnyElement {
     let has_child = modal.confirm_prune.is_some() || modal.confirm_discard;
-    let base = render_settings_dialog(app, window, cx, p, compact, modal, has_child);
+    let layer = render_settings_dialog(app, window, cx, p, compact, modal, has_child);
     if let Some(preview) = modal.confirm_prune.as_ref() {
-        return div()
-            .id("settings-prune-stack")
-            .absolute()
-            .inset_0()
-            .child(base)
+        return layer
             .child(render_prune_dialog(app, cx, p, compact, modal, preview))
             .into_any_element();
     }
     if modal.confirm_discard {
-        return div()
-            .id("settings-discard-stack")
-            .absolute()
-            .inset_0()
-            .child(base)
+        return layer
             .child(render_discard_dialog(app, cx, p, compact, modal))
             .into_any_element();
     }
-    base
+    layer.into_any_element()
 }
 
 fn settings_busy(app: &GraceApp, modal: &SettingsModal) -> bool {
@@ -1196,7 +1206,7 @@ fn render_settings_dialog(
     compact: bool,
     modal: &SettingsModal,
     occluded_by_child: bool,
-) -> AnyElement {
+) -> Stateful<Div> {
     let busy = settings_busy(app, modal);
     // US-60/82: while a hotkey row is capturing, or while a stacked child
     // dialog (discard / prune / shortcut-help) sits above settings, lock the
@@ -2221,7 +2231,6 @@ fn render_settings_dialog(
             d.on_click(cx.listener(|this, _, window, cx| this.act_settings_escape(window, cx)))
         })
         .child(dialog)
-        .into_any_element()
 }
 
 fn render_prune_dialog(
@@ -2387,7 +2396,7 @@ fn render_prune_dialog(
                 .child(ok),
         );
 
-    scrim_layer("settings-prune-layer", p, 24.)
+    nested_scrim_layer("settings-prune-layer", p, 24.)
         .child(dialog)
         .into_any_element()
 }
@@ -2514,7 +2523,7 @@ fn render_discard_dialog(
                 .child(discard),
         );
 
-    scrim_layer("settings-discard-layer", p, 24.)
+    nested_scrim_layer("settings-discard-layer", p, 24.)
         .child(dialog)
         .into_any_element()
 }
@@ -2784,6 +2793,7 @@ fn render_shortcut_help(
     cx: &mut Context<GraceApp>,
     p: &Palette,
     compact: bool,
+    nested: bool,
 ) -> AnyElement {
     let height = if compact { 32. } else { 36. };
     let focus_color = p.focus_ring;
@@ -2966,7 +2976,12 @@ fn render_shortcut_help(
                 .child(close),
         );
 
-    scrim_layer("shortcut-help-layer", p, 24.)
+    let layer = if nested {
+        nested_scrim_layer("shortcut-help-layer", p, 24.)
+    } else {
+        scrim_layer("shortcut-help-layer", p, 24.)
+    };
+    layer
         .on_click(cx.listener(|this, _, window, cx| this.act_shortcut_help_close(window, cx)))
         .child(dialog)
         .into_any_element()
@@ -3006,6 +3021,140 @@ fn journal_status_block(
         .child(text)
 }
 
+/// Format an integer with ASCII thousands separators (`1234567` → `1,234,567`)
+/// for clean Wiki-style rune / counter tables.
+fn format_thousands(n: u32) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, ch) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Derive a concise Elden Ring Wiki build archetype tag from the five scaling
+/// offense stats (`STR` / `DEX` / `INT` / `FTH` / `ARC`).
+fn build_archetype_label(s: &gracevault_core::elden::CharacterStats) -> &'static str {
+    let mut offense = [
+        ("力气", s.strength),
+        ("灵巧", s.dexterity),
+        ("智力", s.intelligence),
+        ("信仰", s.faith),
+        ("感应", s.arcane),
+    ];
+    offense.sort_by(|a, b| b.1.cmp(&a.1));
+    let (top_name, top_val) = offense[0];
+    let (_, second_val) = offense[1];
+    if top_val < 20 {
+        return "前期探索";
+    }
+    if top_val >= second_val + 10 {
+        match top_name {
+            "力气" => "力气主修",
+            "灵巧" => "灵巧主修",
+            "智力" => "智力主修",
+            "信仰" => "信仰主修",
+            "感应" => "感应主修",
+            _ => "均衡构筑",
+        }
+    } else if second_val >= 25 {
+        "复合双修"
+    } else {
+        "均衡构筑"
+    }
+}
+
+fn journal_kpi_tile(label: &'static str, value: String, tone: Rgba, p: &Palette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .min_w(px(96.))
+        .flex_1()
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .bg(p.surface)
+        .border_1()
+        .border_color(p.line)
+        .child(
+            div()
+                .text_size(px(10.))
+                .line_height(px(14.))
+                .text_color(p.text3)
+                .whitespace_nowrap()
+                .child(label),
+        )
+        .child(
+            div()
+                .font_family(FONT_NUM)
+                .text_size(px(13.))
+                .line_height(px(18.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(tone)
+                .whitespace_nowrap()
+                .child(value),
+        )
+}
+
+fn journal_slot_card(slot_label: &'static str, item_name: Option<&str>, gold_accent: bool, p: &Palette) -> Div {
+    let filled = item_name.is_some_and(|n| !n.trim().is_empty());
+    let border = if filled && gold_accent {
+        p.gold_border
+    } else {
+        p.line
+    };
+    let bg = if filled && gold_accent {
+        p.gold_soft
+    } else if filled {
+        p.surface
+    } else {
+        p.base
+    };
+    let slot_color = if filled && gold_accent { p.gold } else { p.text3 };
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .w_full()
+        .min_w(px(0.))
+        .px(px(9.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .bg(bg)
+        .border_1()
+        .border_color(border)
+        .child(
+            div()
+                .text_size(px(10.))
+                .line_height(px(14.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(slot_color)
+                .whitespace_nowrap()
+                .child(slot_label),
+        )
+        .child(
+            div()
+                .text_size(px(12.))
+                .line_height(px(16.5))
+                .font_weight(if filled {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if filled { p.text } else { p.text3 })
+                .truncate()
+                .child(if let Some(name) = item_name.filter(|n| !n.trim().is_empty()) {
+                    name.trim().to_string()
+                } else {
+                    "— 空槽位".to_string()
+                }),
+        )
+}
+
 fn render_journal(
     app: &mut GraceApp,
     window: &mut Window,
@@ -3016,8 +3165,11 @@ fn render_journal(
 ) -> AnyElement {
     let height = if compact { 32. } else { 36. };
     let focus_color = p.focus_ring;
-    let viewport_h = f32::from(window.viewport_size().height);
-    let max_dialog_h = (viewport_h - 48.).max(320.);
+    let viewport = window.viewport_size();
+    let viewport_h = f32::from(viewport.height);
+    let viewport_w = f32::from(viewport.width);
+    let wide_sheet = viewport_w >= 860.;
+    let max_dialog_h = (viewport_h - 48.).max(340.);
 
     let p_tip = *p;
     let close_x = action_button(
@@ -3056,6 +3208,9 @@ fn render_journal(
         .justify_between()
         .gap(px(10.))
         .w_full()
+        .pb(px(8.))
+        .border_b_1()
+        .border_color(p.line)
         .child(
             div()
                 .flex()
@@ -3068,7 +3223,7 @@ fn render_journal(
                         .flex()
                         .items_center()
                         .gap(px(7.))
-                        .child(widgets::icon_el(IconName::BookOpen, 17., p.accent_ink))
+                        .child(widgets::icon_el(IconName::BookOpen, 17., p.gold))
                         .child(
                             div()
                                 .text_size(px(17.))
@@ -3152,6 +3307,8 @@ fn render_journal(
             let chars = &details.characters;
             let single = chars.len() <= 1;
             let selected_index = journal.selected_character.min(chars.len() - 1);
+
+            // --- 1. Wiki character tab rail -----------------------------------
             let mut rail = div()
                 .id("journal-rail")
                 .role(Role::Group)
@@ -3160,20 +3317,26 @@ fn render_journal(
                 .items_center()
                 .gap(px(6.))
                 .flex_wrap()
-                .w_full();
+                .flex_1()
+                .min_w(px(0.));
             for (i, ch) in chars.iter().enumerate() {
                 let selected = i == selected_index;
+                let char_display = if ch.name.trim().is_empty() {
+                    "未命名角色".to_string()
+                } else {
+                    ch.name.clone()
+                };
                 let label = format!(
                     "角色 {}：{}，等级 {}，游玩时长 {}",
                     i + 1,
-                    ch.name,
+                    char_display,
                     ch.level,
                     journal_playtime(ch.playtime_secs)
                 );
                 let mut btn = div()
                     .id(format!("journal-char-{i}"))
                     .role(Role::Button)
-                    .aria_label(label.clone())
+                    .aria_label(label)
                     .aria_description(if selected {
                         "当前选中的角色"
                     } else {
@@ -3189,62 +3352,61 @@ fn render_journal(
                     .rounded(px(8.))
                     .border_1()
                     .border_color(if selected { p.accent } else { p.line })
-                    .bg(if selected { p.accent_soft } else { p.surface })
+                    .bg(if selected { p.accent_soft } else { p.surface2 })
                     .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if selected { p.accent_ink } else { p.text2 });
                 if single {
-                    btn = btn.opacity(0.9).cursor_default();
+                    btn = btn.cursor_default();
                 } else {
+                    let hover_bg = p.hover;
                     btn = btn
                         .cursor_pointer()
-                        .hover(move |s| s.bg(p.hover))
+                        .hover(move |s| s.bg(hover_bg))
+                        .active(|s| s.opacity(0.84))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.act_journal_select_character(i, window, cx)
                         }));
                 }
                 rail = rail.child(
-                    btn.child(
-                        div()
-                            .max_w(px(180.))
-                            .truncate()
-                            .child(if ch.name.trim().is_empty() {
-                                "未命名角色".to_string()
-                            } else {
-                                ch.name.clone()
-                            }),
-                    )
-                    .child(format!("Lv.{}", ch.level)),
+                    btn.child(div().max_w(px(160.)).truncate().child(char_display))
+                        .child(
+                            div()
+                                .font_family(FONT_NUM)
+                                .text_size(px(11.))
+                                .text_color(if selected { p.accent_ink } else { p.text3 })
+                                .child(format!("Lv.{}", ch.level)),
+                        ),
                 );
             }
-            let deleted_text = format!("已删除槽位：{}", details.deleted_slot_count);
+            let rail_header = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .w_full()
+                .child(rail)
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_size(px(11.))
+                        .text_color(p.text3)
+                        .whitespace_nowrap()
+                        .child(format!(
+                            "共 {} 个角色 · 已删槽位 {}",
+                            chars.len(),
+                            details.deleted_slot_count
+                        )),
+                );
 
+            // --- 2. Wiki Hero Character Infobox Header ------------------------
             let ch = &chars[selected_index];
             let unknown = || "未知".to_string();
-            let kv = |label: &'static str, value: String| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .min_w(px(170.))
-                    .child(
-                        div()
-                            .w(px(64.))
-                            .flex_shrink_0()
-                            .text_size(px(11.))
-                            .text_color(p.text3)
-                            .child(label),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.text)
-                            .whitespace_normal()
-                            .child(value),
-                    )
+            let char_name = if ch.name.trim().is_empty() {
+                "未命名角色".to_string()
+            } else {
+                ch.name.trim().to_string()
             };
-
             let location = if ch.location_name.trim().is_empty() {
                 unknown()
             } else {
@@ -3255,12 +3417,149 @@ fn render_journal(
             } else {
                 ch.map_id.trim().to_string()
             };
+
+            let level_emblem = div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .flex_shrink_0()
+                .w(px(56.))
+                .h(px(52.))
+                .rounded(px(10.))
+                .bg(p.gold_soft)
+                .border_1()
+                .border_color(p.gold_border)
+                .child(
+                    div()
+                        .text_size(px(9.5))
+                        .line_height(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.gold)
+                        .child("LEVEL"),
+                )
+                .child(
+                    div()
+                        .font_family(FONT_NUM)
+                        .text_size(px(18.))
+                        .line_height(px(22.))
+                        .font_weight(FontWeight(700.))
+                        .text_color(p.gold)
+                        .child(ch.level.to_string()),
+                );
+
+            let identity = div()
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .flex_1()
+                .min_w(px(220.))
+                .child(level_emblem)
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_size(px(17.))
+                                        .line_height(px(22.))
+                                        .font_weight(FontWeight(700.))
+                                        .text_color(p.text)
+                                        .child(char_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(7.))
+                                        .py(px(1.5))
+                                        .rounded(px(6.))
+                                        .bg(p.accent_soft)
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(p.accent_ink)
+                                        .child(format!("槽位 {}", ch.slot_index)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .flex_wrap()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .line_height(px(17.))
+                                        .text_color(p.text2)
+                                        .child(location.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .px(px(5.))
+                                        .py(px(1.))
+                                        .rounded(px(5.))
+                                        .bg(p.surface)
+                                        .border_1()
+                                        .border_color(p.line)
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(10.))
+                                        .text_color(p.text3)
+                                        .child(map_block.clone()),
+                                ),
+                        ),
+                );
+
+            let kpis = div()
+                .flex()
+                .items_stretch()
+                .gap(px(6.))
+                .flex_wrap()
+                .w_full()
+                .child(journal_kpi_tile(
+                    "游玩时长",
+                    journal_playtime(ch.playtime_secs),
+                    p.text,
+                    p,
+                ))
+                .child(journal_kpi_tile(
+                    "持有卢恩",
+                    ch.runes.map(format_thousands).unwrap_or_else(unknown),
+                    p.gold,
+                    p,
+                ))
+                .child(journal_kpi_tile(
+                    "累计卢恩",
+                    format_thousands(ch.runes_memory),
+                    p.text,
+                    p,
+                ))
+                .child(journal_kpi_tile(
+                    "死亡次数",
+                    ch.death_count
+                        .map(format_thousands)
+                        .unwrap_or_else(unknown),
+                    if ch.death_count.unwrap_or(0) > 0 {
+                        p.danger
+                    } else {
+                        p.text
+                    },
+                    p,
+                ));
+
             let summary = div()
                 .id("journal-summary")
                 .role(Role::Group)
                 .aria_label(format!(
                     "角色信息：{}，槽位 {}，等级 {}，游玩时长 {}，地点 {}，地图块 {}",
-                    if ch.name.trim().is_empty() { "未命名角色" } else { ch.name.trim() },
+                    char_name,
                     ch.slot_index,
                     ch.level,
                     journal_playtime(ch.playtime_secs),
@@ -3269,15 +3568,120 @@ fn render_journal(
                 ))
                 .flex()
                 .flex_col()
-                .gap(px(7.))
+                .gap(px(10.))
                 .w_full()
-                .px(px(12.))
-                .py(px(10.))
+                .px(px(14.))
+                .py(px(12.))
                 .rounded(px(10.))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(p.line)
+                .child(identity)
+                .child(kpis);
+
+            // --- 3. Left Column: Wiki Attributes Table (with bar gauges) ------
+            const STAT_SPECS: [(&str, &str, bool, fn(&gracevault_core::elden::CharacterStats) -> u32); 8] = [
+                ("生命力", "VIG", false, |s| s.vigor),
+                ("集中力", "MND", false, |s| s.mind),
+                ("耐力", "END", false, |s| s.endurance),
+                ("力气", "STR", true, |s| s.strength),
+                ("灵巧", "DEX", true, |s| s.dexterity),
+                ("智力", "INT", true, |s| s.intelligence),
+                ("信仰", "FTH", true, |s| s.faith),
+                ("感应", "ARC", true, |s| s.arcane),
+            ];
+            let max_offense = ch
+                .stats
+                .as_ref()
+                .map(|s| {
+                    s.strength
+                        .max(s.dexterity)
+                        .max(s.intelligence)
+                        .max(s.faith)
+                        .max(s.arcane)
+                })
+                .unwrap_or(0);
+            let total_stats: Option<u32> = ch.stats.as_ref().map(|s| {
+                s.vigor
+                    + s.mind
+                    + s.endurance
+                    + s.strength
+                    + s.dexterity
+                    + s.intelligence
+                    + s.faith
+                    + s.arcane
+            });
+
+            let mut stats_head = div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(6.))
+                .w_full()
+                .pb(px(6.))
+                .border_b_1()
+                .border_color(p.line)
                 .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child("基础属性"),
+                );
+            if let Some(st) = ch.stats.as_ref() {
+                stats_head = stats_head.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .px(px(6.))
+                                .py(px(1.))
+                                .rounded(px(5.))
+                                .bg(p.gold_soft)
+                                .border_1()
+                                .border_color(p.gold_border)
+                                .text_size(px(10.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.gold)
+                                .child(build_archetype_label(st)),
+                        )
+                        .when_some(total_stats, |d, sum| {
+                            d.child(
+                                div()
+                                    .font_family(FONT_NUM)
+                                    .text_size(px(10.5))
+                                    .text_color(p.text3)
+                                    .child(format!("总计 {sum}")),
+                            )
+                        }),
+                );
+            }
+
+            let mut stats_rows = div()
+                .id("journal-stats")
+                .role(Role::Group)
+                .aria_label("角色八维属性".to_string())
+                .flex()
+                .flex_col()
+                .gap(px(7.))
+                .w_full();
+            for (zh, abbr, is_offense, getter) in STAT_SPECS {
+                let raw_val = ch.stats.as_ref().map(getter);
+                let is_primary = is_offense
+                    && raw_val.is_some_and(|v| v >= 20 && v == max_offense);
+                let fill_ratio = raw_val
+                    .map(|v| (v.min(99) as f32) / 99.0)
+                    .unwrap_or(0.0);
+                let bar_color = if is_primary {
+                    p.accent
+                } else if !is_offense {
+                    p.gold
+                } else {
+                    p.line_strong
+                };
+                stats_rows = stats_rows.child(
                     div()
                         .flex()
                         .items_center()
@@ -3285,183 +3689,280 @@ fn render_journal(
                         .w_full()
                         .child(
                             div()
-                                .text_size(px(14.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child(if ch.name.trim().is_empty() {
-                                    "未命名角色".to_string()
-                                } else {
-                                    ch.name.clone()
-                                }),
+                                .flex()
+                                .items_baseline()
+                                .gap(px(4.))
+                                .w(px(72.))
+                                .flex_shrink_0()
+                                .child(
+                                    div()
+                                        .text_size(px(12.))
+                                        .font_weight(if is_primary {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::MEDIUM
+                                        })
+                                        .text_color(if is_primary { p.text } else { p.text2 })
+                                        .child(zh),
+                                )
+                                .child(
+                                    div()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(9.5))
+                                        .text_color(p.text3)
+                                        .child(abbr),
+                                ),
                         )
                         .child(
                             div()
-                                .px(px(7.))
-                                .py(px(1.))
-                                .rounded(px(6.))
-                                .bg(p.accent_soft)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.accent_ink)
-                                .child(format!("槽位 {}", ch.slot_index)),
-                        ),
-                )
-                .child(
-                    div().flex().flex_wrap().gap(px(6.)).w_full()
-                        .child(kv("等级", format!("Lv.{}", ch.level)))
-                        .child(kv("游玩时长", journal_playtime(ch.playtime_secs)))
-                        .child(kv("地点", location))
-                        .child(kv("地图块", map_block))
-                        .child(kv(
-                            "死亡数",
-                            ch.death_count.map(|n| n.to_string()).unwrap_or_else(unknown),
-                        ))
-                        .child(kv(
-                            "持有卢恩",
-                            ch.runes.map(|n| n.to_string()).unwrap_or_else(unknown),
-                        ))
-                        .child(kv("累计卢恩", ch.runes_memory.to_string())),
-                );
-
-            // --- eight stats ---------------------------------------------------
-            const STAT_LABELS: [(&str, fn(&gracevault_core::elden::CharacterStats) -> u32); 8] = [
-                ("生命力", |s| s.vigor),
-                ("集中力", |s| s.mind),
-                ("耐力", |s| s.endurance),
-                ("力气", |s| s.strength),
-                ("灵巧", |s| s.dexterity),
-                ("智力", |s| s.intelligence),
-                ("信仰", |s| s.faith),
-                ("感应", |s| s.arcane),
-            ];
-            let mut stats_row = div()
-                .id("journal-stats")
-                .role(Role::Group)
-                .aria_label("角色八维属性".to_string())
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .flex_wrap()
-                .w_full();
-            for (label, getter) in STAT_LABELS {
-                let value = ch
-                    .stats
-                    .as_ref()
-                    .map(|s| getter(s).to_string())
-                    .unwrap_or_else(|| "未知".to_string());
-                stats_row = stats_row.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(1.))
-                        .w(px(58.))
-                        .py(px(5.))
-                        .rounded(px(7.))
-                        .bg(p.surface2)
-                        .border_1()
-                        .border_color(p.line)
-                        .child(
-                            div()
-                                .text_size(px(10.))
-                                .text_color(p.text3)
-                                .child(label),
+                                .flex_1()
+                                .h(px(6.))
+                                .rounded(px(3.))
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.line)
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .w(relative(fill_ratio))
+                                        .rounded(px(3.))
+                                        .bg(bar_color),
+                                ),
                         )
                         .child(
                             div()
+                                .w(px(28.))
+                                .flex_shrink_0()
+                                .text_right()
                                 .font_family(FONT_NUM)
                                 .text_size(px(12.5))
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text)
-                                .child(value),
+                                .text_color(if is_primary { p.accent_ink } else { p.text })
+                                .child(
+                                    raw_val
+                                        .map(|v| v.to_string())
+                                        .unwrap_or_else(|| "—".to_string()),
+                                ),
                         ),
                 );
             }
 
-            // --- equipment -------------------------------------------------------
-            let weapons: Vec<String> = ch
-                .equipment
-                .weapons
-                .iter()
-                .map(|s| format!("{}: {}", s.slot, s.name))
-                .collect();
-            let armor: Vec<String> = ch
-                .equipment
-                .armor
-                .iter()
-                .map(|s| format!("{}: {}", s.slot, s.name))
-                .collect();
-            let talismans: Vec<String> = ch.equipment.talismans.clone();
-            let mut equip_col = div()
+            let stats_card = div()
+                .flex()
+                .flex_col()
+                .gap(px(9.))
+                .when(wide_sheet, |d| d.w(px(285.)).flex_shrink_0())
+                .when(!wide_sheet, |d| d.w_full())
+                .px(px(13.))
+                .py(px(12.))
+                .rounded(px(10.))
+                .bg(p.surface2)
+                .border_1()
+                .border_color(p.line)
+                .child(stats_head)
+                .child(stats_rows);
+
+            // --- 4. Right Column: Wiki Equipment Loadout Grid -----------------
+            let find_weapon = |slot_key: &str| -> Option<&str> {
+                ch.equipment
+                    .weapons
+                    .iter()
+                    .find(|w| w.slot == slot_key)
+                    .map(|w| w.name.as_str())
+            };
+            let find_armor = |slot_key: &str| -> Option<&str> {
+                ch.equipment
+                    .armor
+                    .iter()
+                    .find(|a| a.slot == slot_key)
+                    .map(|a| a.name.as_str())
+            };
+
+            let right_hand = div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(journal_slot_card("右手 1", find_weapon("右手 1"), false, p))
+                .child(journal_slot_card("右手 2", find_weapon("右手 2"), false, p))
+                .child(journal_slot_card("右手 3", find_weapon("右手 3"), false, p));
+            let left_hand = div()
+                .flex()
+                .flex_col()
+                .gap(px(5.))
+                .flex_1()
+                .min_w(px(0.))
+                .child(journal_slot_card("左手 1", find_weapon("左手 1"), false, p))
+                .child(journal_slot_card("左手 2", find_weapon("左手 2"), false, p))
+                .child(journal_slot_card("左手 3", find_weapon("左手 3"), false, p));
+
+            let weapons_grid = div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .w_full()
+                .child(right_hand)
+                .child(left_hand);
+
+            let armor_row1 = div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .w_full()
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "头部",
+                    find_armor("头"),
+                    false,
+                    p,
+                )))
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "躯干",
+                    find_armor("身"),
+                    false,
+                    p,
+                )));
+            let armor_row2 = div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .w_full()
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "臂部",
+                    find_armor("手"),
+                    false,
+                    p,
+                )))
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "腿部",
+                    find_armor("腿"),
+                    false,
+                    p,
+                )));
+
+            let talismans = &ch.equipment.talismans;
+            let talisman_row1 = div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .w_full()
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "护符 1",
+                    talismans.first().map(String::as_str),
+                    true,
+                    p,
+                )))
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "护符 2",
+                    talismans.get(1).map(String::as_str),
+                    true,
+                    p,
+                )));
+            let talisman_row2 = div()
+                .flex()
+                .items_start()
+                .gap(px(6.))
+                .w_full()
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "护符 3",
+                    talismans.get(2).map(String::as_str),
+                    true,
+                    p,
+                )))
+                .child(div().flex_1().min_w(px(0.)).child(journal_slot_card(
+                    "护符 4",
+                    talismans.get(3).map(String::as_str),
+                    true,
+                    p,
+                )));
+
+            let section_label = |text: &'static str| {
+                div()
+                    .text_size(px(10.5))
+                    .line_height(px(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(p.text3)
+                    .child(text)
+            };
+
+            let equip_card = div()
                 .id("journal-equipment")
                 .role(Role::Group)
                 .aria_label("角色装备：武器、护甲、护符".to_string())
                 .flex()
                 .flex_col()
-                .gap(px(5.))
-                .w_full()
-                .px(px(12.))
-                .py(px(10.))
+                .gap(px(8.))
+                .flex_1()
+                .min_w(px(0.))
+                .px(px(13.))
+                .py(px(12.))
                 .rounded(px(10.))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(p.line)
                 .child(
                     div()
-                        .text_size(px(12.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child("装备"),
-                );
-            if weapons.is_empty() && armor.is_empty() && talismans.is_empty() {
-                equip_col = equip_col.child(
-                    div()
-                        .text_size(px(11.5))
-                        .text_color(p.text2)
-                        .child("无"),
-                );
-            } else {
-                for (title, items) in [
-                    ("武器", &weapons),
-                    ("护甲", &armor),
-                    ("护符", &talismans),
-                ] {
-                    let mut row = div()
                         .flex()
-                        .flex_col()
-                        .gap(px(2.))
+                        .items_center()
+                        .justify_between()
                         .w_full()
+                        .pb(px(6.))
+                        .border_b_1()
+                        .border_color(p.line)
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text)
+                                .child("装备构筑"),
+                        )
                         .child(
                             div()
                                 .text_size(px(10.5))
-                                .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(p.text3)
-                                .child(title),
-                        );
-                    if items.is_empty() {
-                        row = row.child(
-                            div()
-                                .text_size(px(11.5))
-                                .text_color(p.text2)
-                                .child("无"),
-                        );
-                    } else {
-                        for item in items {
-                            row = row.child(
-                                div()
-                                    .text_size(px(12.))
-                                    .line_height(px(17.))
-                                    .text_color(p.text)
-                                    .whitespace_normal()
-                                    .child(item.clone()),
-                            );
-                        }
-                    }
-                    equip_col = equip_col.child(row);
-                }
-            }
+                                .child(format!(
+                                    "武器 {} · 防具 {} · 护符 {}",
+                                    ch.equipment.weapons.len(),
+                                    ch.equipment.armor.len(),
+                                    ch.equipment.talismans.len()
+                                )),
+                        ),
+                )
+                .child(section_label("武器（右手 / 左手）"))
+                .child(weapons_grid)
+                .child(section_label("防具"))
+                .child(div().flex().flex_col().gap(px(5.)).w_full().child(armor_row1).child(armor_row2))
+                .child(section_label("护符"))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(5.))
+                        .w_full()
+                        .child(talisman_row1)
+                        .child(talisman_row2),
+                );
 
-            // --- footer metadata: BLAKE3 / sizes / deleted slots -------------------
+            let main_grid = if wide_sheet {
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .w_full()
+                    .child(stats_card)
+                    .child(equip_card)
+            } else {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .w_full()
+                    .child(stats_card)
+                    .child(equip_card)
+            };
+
+            // --- 5. Footer Technical Metadata Strip ---------------------------
             let meta = div()
                 .id("journal-meta")
                 .role(Role::Group)
@@ -3474,25 +3975,47 @@ fn render_journal(
                 ))
                 .flex()
                 .flex_col()
-                .gap(px(4.))
+                .gap(px(5.))
                 .w_full()
                 .px(px(12.))
                 .py(px(9.))
-                .rounded(px(10.))
+                .rounded(px(9.))
                 .bg(p.surface2)
                 .border_1()
                 .border_color(p.line)
                 .child(
                     div()
                         .flex()
-                        .items_start()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.))
+                        .flex_wrap()
+                        .w_full()
+                        .text_size(px(11.))
+                        .text_color(p.text3)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(12.))
+                                .flex_wrap()
+                                .child(format!("文件：{}", details.filename))
+                                .child(format!("原档：{}", format_bytes(details.raw_size)))
+                                .child(format!("压缩存储：{}", format_bytes(details.stored_size)))
+                                .child(format!("已删槽位：{}", details.deleted_slot_count)),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
                         .gap(px(8.))
                         .w_full()
                         .child(
                             div()
-                                .w(px(64.))
                                 .flex_shrink_0()
-                                .text_size(px(11.))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::MEDIUM)
                                 .text_color(p.text3)
                                 .child("BLAKE3"),
                         )
@@ -3501,72 +4024,23 @@ fn render_journal(
                                 .flex_1()
                                 .min_w(px(0.))
                                 .font_family(FONT_MONO)
-                                .text_size(px(11.))
-                                .line_height(px(17.))
+                                .text_size(px(10.5))
+                                .line_height(px(15.))
                                 .text_color(p.text2)
-                                .whitespace_normal()
+                                .truncate()
                                 .child(details.raw_hash.clone()),
                         ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .flex_wrap()
-                        .w_full()
-                        .text_size(px(11.))
-                        .text_color(p.text3)
-                        .child(format!("原档大小：{}", format_bytes(details.raw_size)))
-                        .child(format!("存储大小：{}", format_bytes(details.stored_size)))
-                        .child(format!("已删除槽位：{}", details.deleted_slot_count)),
                 );
 
             div()
                 .id("journal-content")
                 .flex()
                 .flex_col()
-                .gap(px(9.))
+                .gap(px(10.))
                 .w_full()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(px(8.))
-                        .w_full()
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text2)
-                                .child(format!("角色（{}）", chars.len())),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(p.text3)
-                                .child(deleted_text),
-                        ),
-                )
-                .child(rail)
+                .child(rail_header)
                 .child(summary)
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(5.))
-                        .w_full()
-                        .child(
-                            div()
-                                .text_size(px(11.5))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.text2)
-                                .child("属性"),
-                        )
-                        .child(stats_row),
-                )
-                .child(equip_col)
+                .child(main_grid)
                 .child(meta)
                 .into_any_element()
         }
@@ -3580,14 +4054,13 @@ fn render_journal(
         )
         .into_any_element()
     };
-    // Keep `body` mutable for future tweaks without a warning.
     let _ = &mut body;
 
     let close = action_button(
         "journal-close",
         "关闭",
         None,
-        ButtonVariant::Primary,
+        ButtonVariant::Quiet,
         p,
         height,
         true,
@@ -3596,19 +4069,18 @@ fn render_journal(
     .aria_label("关闭卷宗")
     .track_focus(&app.focus.journal_close)
     .tab_stop(true)
-    .flex_grow(1.)
-    .flex_basis(px(0.));
+    .min_w(px(88.));
 
     let dialog = div()
         .id("journal-dialog")
         .role(Role::Dialog)
         .aria_label("角色与卷宗")
-        .aria_description("当前快照的角色卷宗：角色列表、等级、游玩时长、地点、八维属性、装备、BLAKE3 与大小；Esc 或关闭返回主窗口。")
+        .aria_description("当前快照的角色卷宗：角色列表、等级、游玩时长、地点、八维属性、装备构筑、BLAKE3 与大小；Esc 或关闭返回主窗口。")
         .flex()
         .flex_col()
         .gap(px(if compact { 10. } else { 12. }))
         .w_full()
-        .max_w(px(900.))
+        .max_w(px(920.))
         .max_h(px(max_dialog_h))
         .p(px(if compact { 16. } else { 20. }))
         .rounded(px(12.))
