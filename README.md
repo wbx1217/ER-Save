@@ -6,6 +6,20 @@
 
 ---
 
+## 界面预览
+
+![ER-Save 主界面（浅色主题）](docs/screenshots/main-light.png)
+
+| 深色主题 | 档案与独立启动路径 |
+| :---: | :---: |
+| ![ER-Save 深色主题](docs/screenshots/main-dark.png) | ![档案与启动路径面板](docs/screenshots/profiles.png) |
+
+| 双栏设置面板 |
+| :---: |
+| ![ER-Save 设置面板](docs/screenshots/settings.png) |
+
+---
+
 ## 快速开始
 
 1. 前往 [GitHub Releases](https://github.com/wbx1217/ER-Save/releases) 下载最新版 **`法环存档管理.exe`**（可选下载 `SHA256SUMS.txt` 核对校验码）。
