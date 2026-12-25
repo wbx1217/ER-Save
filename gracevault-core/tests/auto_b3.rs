@@ -28,7 +28,7 @@ use gracevault_core::auto_backup::{
     AutoStatus, AutoTickInputs, GameProbe, ThumbnailCapture, AUTO_TITLE, EXIT_TITLE,
     GAME_PROBE_INTERVAL_MS, LAUNCH_TITLE, RETRY_INTERVAL_MS,
 };
-use gracevault_core::clock::{Clock, FakeClock};
+use gracevault_core::clock::FakeClock;
 use gracevault_core::service::*;
 use gracevault_core::storage::{AppSettings, SaveMetadata, SnapshotRecord, Vault};
 
@@ -1009,6 +1009,7 @@ struct Sandbox {
     vault_dir: PathBuf,
     save_root: PathBuf,
     clock: FakeClock,
+    #[allow(dead_code)]
     config: ServiceConfig,
     svc: Option<AppService>,
 }

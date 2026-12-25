@@ -36,7 +36,7 @@ pub use b5::{resolve_launch_target_with, ExportOutcome, SaveLocation, SnapshotDe
 pub use restore::is_restore_target;
 pub use auto_backup::AutoSnapshotOutcome;
 pub use crate::auto_backup::{AutoAction, AutoBackupKind, AutoStatus};
-pub use crate::storage::VaultStorageStats;
+pub use crate::storage::{is_vanilla_save_filename, profile_launch_key, VaultStorageStats};
 
 use crate::clock::{Clock, SystemClock};
 use crate::elden::{self, SaveProfile};
@@ -53,7 +53,7 @@ pub const MANUAL_SAVE_TITLE: &str = "手动保存";
 /// `ui_state` key holding the last selected profile (`{"steamId","filename"}`).
 pub const ACTIVE_PROFILE_UI_KEY: &str = "active_profile";
 /// One-time notice shown after a legacy vault migration (meta flag driven).
-pub const MIGRATION_NOTICE_TEXT: &str = "检测到旧版 GraceVault 数据：已自动迁移到新格式，并在升级前保留了备份。旧版 Tauri 应用不能再打开此保险库；如需回退，请恢复升级前备份。";
+pub const MIGRATION_NOTICE_TEXT: &str = "检测到旧版存档库数据：已自动迁移到新格式，并在升级前保留了备份。旧版程序不能再打开此保险库；如需回退，请恢复升级前备份。";
 
 const MAX_EVENTS: usize = 512;
 const MAX_WARNINGS: usize = 256;
@@ -452,7 +452,7 @@ impl Inner {
 
     fn push_warning(&mut self, msg: impl Into<String>) {
         let msg = msg.into();
-        eprintln!("[gracevault-service] {msg}");
+        eprintln!("[er-save-service] {msg}");
         if self.warnings.len() >= MAX_WARNINGS {
             self.warnings.remove(0);
         }
@@ -1309,7 +1309,7 @@ fn map_open_error(e: StorageError) -> ServiceError {
         StorageError::UnsupportedSchema { found, supported } => ServiceError::new(
             ErrorKind::UnsupportedSchema,
             format!(
-                "此保险库由更新版本的 GraceVault 创建（索引版本 {found}，本程序最高支持 {supported}），已拒绝打开，未修改任何数据；请升级应用后再打开。"
+                "此保险库由更新版本的 ER-Save 创建（索引版本 {found}，本程序最高支持 {supported}），已拒绝打开，未修改任何数据；请升级应用后再打开。"
             ),
         ),
         other => map_storage(other, "打开保险库失败"),

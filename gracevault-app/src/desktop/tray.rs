@@ -36,9 +36,9 @@
 //! 保存当前存档（F8）               gv.save     [TraySave]     (enabled = TrayView.can_save)
 //! 收藏保存（Shift+F8）             gv.star_save[TrayStarSave] (enabled = TrayView.can_star_save)
 //! ─────────────
-//! 最近快照                         gv.recent_header (disabled)
+//! 最近存档                         gv.recent_header (disabled)
 //! ★ 14:05 · 备注或标题             gv.recent.<gen>.<seq>.<i>.<id> [TrayRecent{profile_key,snapshot_id,index}]
-//! … up to 3 (TrayView.recent order)   or: （暂无快照） (disabled placeholder)
+//! … up to 3 (TrayView.recent order)   or: （暂无存档） (disabled placeholder)
 //! ─────────────
 //! 退出                             gv.quit     [TrayQuit]
 //! ```
@@ -82,13 +82,13 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, 
 use super::{DesktopEvent, DesktopEventSender, logging};
 
 /// Default tooltip for the main app tray icon.
-pub const TRAY_TOOLTIP: &str = "法环存档助手";
-/// Production autosave name (project-specific; not the old Tauri app's name).
-pub const TRAY_AUTOSAVE_NAME: &str = "GraceVault.Tray.B4";
+pub const TRAY_TOOLTIP: &str = "法环存档管理";
+/// Production autosave name.
+pub const TRAY_AUTOSAVE_NAME: &str = "ER-Save.Tray.v1";
 /// Autosave name reserved for tests / harnesses.
-pub const TRAY_TEST_AUTOSAVE_NAME: &str = "GraceVault.Tray.B4Test";
+pub const TRAY_TEST_AUTOSAVE_NAME: &str = "ER-Save.Tray.Test";
 /// Fixed tray icon id (used to filter `TrayIconEvent`s belonging to this icon).
-pub const TRAY_ICON_ID: &str = "gracevault.tray.b4";
+pub const TRAY_ICON_ID: &str = "er-save.tray.v1";
 /// Generated icon edge length in pixels (32×32 RGBA).
 pub const TRAY_ICON_SIZE: u32 = 32;
 
@@ -102,7 +102,7 @@ pub const ID_RECENT_EMPTY: &str = "gv.recent_empty";
 /// Prefix of per-update recent-snapshot ids.
 pub const RECENT_ID_PREFIX: &str = "gv.recent.";
 /// Disabled placeholder shown when there are no visible snapshots.
-pub const TRAY_RECENT_EMPTY_LABEL: &str = "（暂无快照）";
+pub const TRAY_RECENT_EMPTY_LABEL: &str = "（暂无存档）";
 
 /// How many recent menu ids (across rebuilds) stay resolvable. 24 = 8 updates
 /// × 3 recent items; covers a menu that was on screen while several updates
@@ -443,56 +443,11 @@ fn handle_tray_icon_event(event: &TrayIconEvent) {
 // Icon pixels
 // ---------------------------------------------------------------------------
 
-/// 32×32 RGBA tray icon: rounded orange tile with a dark pixel “S” (5×7 glyph
-/// scaled 3×), transparent corners. Pure and deterministic (unit-tested).
+/// 32×32 RGBA tray icon extracted from `assets/app.ico` (`elden_ring_save_manager.ico`).
+/// Pure and deterministic (unit-tested); also used as the fallback when the
+/// binary has no embedded PE resource `#1` (such as `cargo test` harnesses).
 pub fn tray_icon_rgba() -> Vec<u8> {
-    const N: usize = TRAY_ICON_SIZE as usize;
-    let mut rgba = vec![0u8; N * N * 4];
-    let mut put = |x: usize, y: usize, px: [u8; 4]| {
-        if x < N && y < N {
-            let i = (y * N + x) * 4;
-            rgba[i..i + 4].copy_from_slice(&px);
-        }
-    };
-    let orange = [238u8, 155, 44, 255];
-    let orange_hi = [250u8, 184, 86, 255];
-    let dark = [30u8, 32, 40, 255];
-    // Rounded orange tile (3 px transparent corners + stepped rounding).
-    for y in 0..N {
-        for x in 0..N {
-            let edge = |v: usize| v < 3 || v >= N - 3;
-            let corner_cut = (edge(x) && edge(y))
-                || ((x == 3 || x == N - 4) && (y == 2 || y == N - 3))
-                || ((y == 3 || y == N - 4) && (x == 2 || x == N - 3));
-            if !corner_cut {
-                // 1 px highlight along the top edge for a little depth.
-                let px = if y == 3 && x > 4 && x < N - 5 {
-                    orange_hi
-                } else {
-                    orange
-                };
-                put(x, y, px);
-            }
-        }
-    }
-    // Pixel "S" (5×7 glyph, scaled 3×) in dark ink.
-    let glyph = [
-        "01111", "10000", "10000", "01110", "00001", "00001", "11110",
-    ];
-    let ox = 8usize;
-    let oy = 5usize;
-    for (row, bits) in glyph.iter().enumerate() {
-        for (col, ch) in bits.chars().enumerate() {
-            if ch == '1' {
-                for dy in 0..3 {
-                    for dx in 0..3 {
-                        put(ox + col * 3 + dx, oy + row * 3 + dy, dark);
-                    }
-                }
-            }
-        }
-    }
-    rgba
+    include_bytes!("../../assets/app-tray-32.rgba").to_vec()
 }
 
 /// `&` starts a mnemonic in a native Windows menu label; escape user-visible
@@ -558,7 +513,11 @@ impl TrayController {
         let create = || -> Result<(TrayIcon, String), String> {
             let plan = initial_menu_plan();
             let menu = build_menu(&plan).map_err(|e| format!("托盘菜单创建失败：{e}"))?;
-            let icon = Icon::from_rgba(tray_icon_rgba(), TRAY_ICON_SIZE, TRAY_ICON_SIZE)
+            // Prefer the multi-resolution PE icon resource `#1` (`assets/app.ico`)
+            // so Windows picks the exact DPI-crisp 16/24/32/48 px icon automatically;
+            // fall back to the embedded 32x32 RGBA payload in test harnesses.
+            let icon = Icon::from_resource(1, None)
+                .or_else(|_| Icon::from_rgba(tray_icon_rgba(), TRAY_ICON_SIZE, TRAY_ICON_SIZE))
                 .map_err(|e| format!("托盘图标创建失败：{e}"))?;
             let tray = TrayIconBuilder::new()
                 .with_id(TRAY_ICON_ID)
@@ -791,30 +750,10 @@ mod tests {
         let rgba = tray_icon_rgba();
         let n = TRAY_ICON_SIZE as usize;
         assert_eq!(rgba.len(), n * n * 4);
-        let px = |x: usize, y: usize| -> [u8; 4] {
-            let i = (y * n + x) * 4;
-            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
-        };
-        // Transparent rounded corners.
-        assert_eq!(px(0, 0)[3], 0);
-        assert_eq!(px(n - 1, 0)[3], 0);
-        assert_eq!(px(0, n - 1)[3], 0);
-        assert_eq!(px(n - 1, n - 1)[3], 0);
-        // Opaque orange tile near the edge.
-        let tile = px(4, 10);
-        assert_eq!(tile[3], 255);
-        assert!(
-            tile[0] > tile[1] && tile[1] > tile[2],
-            "expected orange tile: {tile:?}"
-        );
-        // Dark glyph pixel in the middle area: glyph origin (8,5), 3× scale;
-        // row 0 is "01111", so column 1 covers x=11..13 and y=5..7.
-        let ink = px(12, 7);
-        assert_eq!(ink, [30, 32, 40, 255]);
-        // Mostly opaque: tile + glyph cover well over half the icon.
-        let opaque = rgba.chunks_exact(4).filter(|p| p[3] == 255).count();
-        assert!(opaque > n * n / 2, "opaque={opaque}/{}", n * n);
-        assert!(opaque < n * n, "corners must stay transparent");
+        // Must have substantial visible content and some edge transparency.
+        let visible = rgba.chunks_exact(4).filter(|p| p[3] > 0).count();
+        assert!(visible > n * n / 2, "visible={visible}/{}", n * n);
+        assert!(visible < n * n, "expected anti-aliased/transparent corners");
         // Deterministic.
         assert_eq!(tray_icon_rgba(), rgba);
     }
@@ -831,7 +770,7 @@ mod tests {
                 "保存当前存档（F8）",
                 "收藏保存（Shift+F8）",
                 "---",
-                "最近快照",
+                "最近存档",
                 "★ 14:05 · 女武神前",
                 "13:40 · 火山官邸",
                 "★ 12:10 · 一周目通关",
@@ -846,7 +785,7 @@ mod tests {
             plan.item(ID_STAR_SAVE),
             Some(("收藏保存（Shift+F8）", true))
         );
-        assert_eq!(plan.item(ID_RECENT_HEADER), Some(("最近快照", false)));
+        assert_eq!(plan.item(ID_RECENT_HEADER), Some(("最近存档", false)));
         assert_eq!(plan.item(ID_QUIT), Some(("退出", true)));
         assert_eq!(plan.item(ID_RECENT_EMPTY), None);
 
@@ -891,8 +830,8 @@ mod tests {
                 "保存当前存档",
                 "收藏保存",
                 "---",
-                "最近快照",
-                "（暂无快照）",
+                "最近存档",
+                "（暂无存档）",
                 "---",
                 "退出",
             ]
@@ -900,7 +839,7 @@ mod tests {
         assert_eq!(plan.item(ID_TOGGLE), Some(("显示主窗口", true)));
         assert_eq!(plan.item(ID_SAVE), Some(("保存当前存档", false)));
         assert_eq!(plan.item(ID_STAR_SAVE), Some(("收藏保存", false)));
-        assert_eq!(plan.item(ID_RECENT_HEADER), Some(("最近快照", false)));
+        assert_eq!(plan.item(ID_RECENT_HEADER), Some(("最近存档", false)));
         assert_eq!(
             plan.item(ID_RECENT_EMPTY),
             Some((TRAY_RECENT_EMPTY_LABEL, false))
@@ -987,7 +926,7 @@ mod tests {
     fn commits_keep_old_recent_targets_resolvable_and_prune_oldest() {
         let view_a = rich_view();
         let mut view_b = rich_view();
-        view_b.recent = vec![recent(99, "ER0000.sl2", "★ 15:00 · 新快照")];
+        view_b.recent = vec![recent(99, "ER0000.sl2", "★ 15:00 · 新存档")];
         view_b.recent[0].profile_key = ("76561198000009999".to_string(), "ER0001.sl2".to_string());
         let mut shared = TrayShared::default();
 

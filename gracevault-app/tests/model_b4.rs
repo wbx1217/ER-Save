@@ -630,7 +630,6 @@ fn settings_v2_hotkey_capture_cancel_keeps_draft_and_guards_flow() {
     assert!(h.mm().begin_hotkey_capture(HotkeyField::Save));
     // While capturing, every other draft edit is refused (the UI also disables
     // those controls; the model is the backstop).
-    assert!(!h.mm().set_sound_draft(false));
     assert!(!h.mm().set_auto_backup_draft(false));
     assert!(!h.mm().set_close_behavior_draft("exit"));
     assert!(!h.mm().set_auto_start_draft(true));
@@ -639,7 +638,6 @@ fn settings_v2_hotkey_capture_cancel_keeps_draft_and_guards_flow() {
     assert!(!h.mm().set_hotkey_draft(HotkeyField::Restore, "F10"));
     {
         let m = h.m().state.settings_modal.as_ref().unwrap();
-        assert!(m.draft.sound_enabled);
         assert!(m.draft.auto_backup_enabled);
         assert_eq!(m.draft.close_behavior, "ask");
         assert!(!m.draft.auto_start);
@@ -1604,4 +1602,70 @@ fn open_restore_confirm_for_snapshot_switches_profile_and_guards_dialogs() {
         "confirm page never writes the live save"
     );
     assert!(h.mm().cancel_confirm());
+}
+
+#[test]
+fn f9_quick_restore_writes_target_creates_restore_point_and_guards_busy_or_deleted() {
+    let mut h = Harness::with_profile("f9-quick");
+    let key = Harness::key();
+    let target_id = h.model_save(71, false);
+    let target_bytes = fs::read(h.save_path(&key)).expect("target bytes");
+
+    // Mutate the live save so we can verify quick-restore overwrites it and
+    // preserves the previous live bytes in a new pre_restore safety point.
+    h.write_save(&key, &[99u8; 4096]);
+    let mutated_bytes = fs::read(h.save_path(&key)).expect("mutated bytes");
+    assert_ne!(target_bytes, mutated_bytes);
+
+    // Blocked while a modal dialog owns focus.
+    assert!(h.mm().open_settings());
+    assert!(
+        h.mm()
+            .begin_quick_restore_for_snapshot(target_id, &key)
+            .is_none()
+    );
+    assert!(h.mm().force_close_settings());
+
+    // Start in-game silent quick restore: sets Busy::Restoring without opening
+    // the confirmation preview page.
+    let job = h
+        .mm()
+        .begin_quick_restore_for_snapshot(target_id, &key)
+        .expect("quick restore job");
+    assert_eq!(job.target_id, target_id);
+    assert!(job.confirm.is_none());
+    assert!(h.m().is_busy());
+    // Refuses a concurrent second quick restore while busy.
+    assert!(
+        h.mm()
+            .begin_quick_restore_for_snapshot(target_id, &key)
+            .is_none()
+    );
+
+    let result = h
+        .m()
+        .service()
+        .restore(&job.key, job.target_id, job.confirm.as_ref());
+    assert!(matches!(
+        h.mm().finish_restore(job, result),
+        gracevault_app::model::RestoreFinish::Success
+    ));
+    assert!(!h.m().is_busy());
+    assert_eq!(
+        fs::read(h.save_path(&key)).expect("restored bytes"),
+        target_bytes
+    );
+    // Automatic pre_restore safety snapshot must have been created.
+    let success = h.m().success_state().expect("success state");
+    assert!(success.bound_rp_id.is_some());
+    assert!(h.mm().back_to_detail());
+
+    // Deleted target is rejected.
+    let del_id = h.model_save(105, false);
+    assert!(h.mm().delete_snapshot(del_id));
+    assert!(
+        h.mm()
+            .begin_quick_restore_for_snapshot(del_id, &key)
+            .is_none()
+    );
 }

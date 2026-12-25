@@ -33,10 +33,18 @@
 use gpui_kit::{AnyWindowHandle, App, Window};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use windows_sys::Win32::Foundation::{HWND, LPARAM};
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::{
+    GetCurrentProcess, GetCurrentProcessId, SetProcessWorkingSetSize,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow,
-    IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    EnumWindows, GetForegroundWindow, GetSystemMetrics, GetWindowTextW, GetWindowThreadProcessId,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, LR_SHARED, LoadImageW,
+    SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_HIDE, SW_RESTORE, SW_SHOW, SendMessageW,
+    SetForegroundWindow, ShowWindow, WM_SETICON,
 };
 
 use super::logging;
@@ -44,10 +52,10 @@ use super::logging;
 /// Default caption of the main window (`main.rs` `TitlebarOptions.title`).
 /// The hidden HUD window uses [`HUD_WINDOW_TITLE`] instead, so default lookups
 /// never return the HUD.
-pub const MAIN_WINDOW_TITLE: &str = "法环存档助手";
+pub const MAIN_WINDOW_TITLE: &str = "法环存档管理";
 /// Caption of the hidden HUD window (`hud.rs`), documented so callers do not
 /// confuse it with the main window.
-pub const HUD_WINDOW_TITLE: &str = "GraceVault HUD";
+pub const HUD_WINDOW_TITLE: &str = "ER-Save HUD";
 
 /// Extract the raw Win32 HWND (`isize`, 0 on failure/non-Windows) from a GPUI
 /// `Window`. Call inside `open_window`'s build closure or `AnyWindowHandle::update`.
@@ -187,6 +195,87 @@ pub fn hide_main(hwnd: isize) -> bool {
     !visible_after
 }
 
+/// Explicitly bind both `ICON_BIG` (taskbar / Alt+Tab) and `ICON_SMALL`
+/// (titlebar) of `hwnd` to the EXE's embedded multi-resolution icon resource
+/// `#1` (`assets/app.ico`) at the exact system DPI metrics.
+///
+/// Safe no-op on zero/invalid HWNDs or binaries without resource `#1` (tests).
+pub fn apply_window_icon(hwnd: isize) {
+    if !is_window(hwnd) {
+        return;
+    }
+    unsafe {
+        let module = GetModuleHandleW(std::ptr::null());
+        if module.is_null() {
+            return;
+        }
+        let res_id = 1usize as *const u16;
+        let big_w = GetSystemMetrics(SM_CXICON);
+        let big_h = GetSystemMetrics(SM_CYICON);
+        let big = LoadImageW(module, res_id, IMAGE_ICON, big_w, big_h, LR_SHARED);
+        if !big.is_null() {
+            SendMessageW(hwnd as HWND, WM_SETICON, ICON_BIG as usize, big as isize);
+        }
+        let sm_w = GetSystemMetrics(SM_CXSMICON);
+        let sm_h = GetSystemMetrics(SM_CYSMICON);
+        let small = LoadImageW(module, res_id, IMAGE_ICON, sm_w, sm_h, LR_SHARED);
+        if !small.is_null() {
+            SendMessageW(
+                hwnd as HWND,
+                WM_SETICON,
+                ICON_SMALL as usize,
+                small as isize,
+            );
+        }
+    }
+}
+
+/// Hint Windows to trim idle pages from this process's working set (the
+/// standard Win32 call used by tray-resident apps when hiding to the
+/// notification area). Pages remain mapped in standby memory so resuming the
+/// window is instantaneous.
+pub fn trim_working_set() {
+    unsafe {
+        let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
+    }
+}
+
+/// Synchronize the native Windows 11 titlebar with our active `Palette` via DWM:
+/// - `DWMWA_USE_IMMERSIVE_DARK_MODE` keeps native caption icons crisp;
+/// - `DWMWA_CAPTION_COLOR` matches `palette.chrome` pixel-for-pixel;
+/// - `DWMWA_TEXT_COLOR` matches `palette.text`.
+///
+/// Safe no-op on zero/invalid HWNDs and gracefully falls back on Windows 10.
+pub fn apply_dwm_titlebar_theme(hwnd: isize, palette: &crate::theme::Palette) {
+    if !is_window(hwnd) {
+        return;
+    }
+    let hwnd_raw = hwnd as HWND;
+    let dark_mode: i32 = if palette.dark { 1 } else { 0 };
+    let caption_color: u32 = palette.caption_colorref();
+    let text_color: u32 = palette.caption_text_colorref();
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
+            (&dark_mode as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_CAPTION_COLOR as u32,
+            (&caption_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+        let _ = DwmSetWindowAttribute(
+            hwnd_raw,
+            DWMWA_TEXT_COLOR as u32,
+            (&text_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
+        );
+    }
+}
+
 /// Find the first top-level window owned by this process whose caption equals
 /// `title` (exact match, case-sensitive). Works for hidden windows too (the
 /// main window is often hidden when this is needed). Returns `None` when not
@@ -260,6 +349,11 @@ mod tests {
         assert!(!is_effectively_visible(0));
         assert!(!is_foreground(0));
         assert!(!hide_main(0));
+        // DWM titlebar sync and icon bind on invalid/zero HWNDs are safe no-ops.
+        apply_window_icon(0);
+        apply_window_icon(0x1234);
+        apply_dwm_titlebar_theme(0, &crate::theme::dark());
+        apply_dwm_titlebar_theme(0x1234, &crate::theme::light());
         // An obviously bogus handle must not be treated as a window.
         assert!(!is_window(0x1234));
         assert!(!is_visible(0x1234));
@@ -269,7 +363,7 @@ mod tests {
 
     #[test]
     fn find_main_hwnd_is_none_for_missing_title() {
-        let title = format!("GraceVaultB4Test-{}-no-such-window", std::process::id());
+        let title = format!("ERSaveTest-{}-no-such-window", std::process::id());
         assert_eq!(find_main_hwnd(&title), None);
         assert_eq!(find_main_hwnd(""), None);
     }
@@ -294,7 +388,7 @@ mod tests {
             }
         }
 
-        let title = format!("GraceVaultB4Test-{}-hidden-window", std::process::id());
+        let title = format!("ERSaveTest-{}-hidden-window", std::process::id());
         let class = "STATIC";
         let class_w: Vec<u16> = class.encode_utf16().chain(std::iter::once(0)).collect();
         let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();

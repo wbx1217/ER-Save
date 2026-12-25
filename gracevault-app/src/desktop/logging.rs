@@ -30,9 +30,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
 /// File name inside the log directory.
-pub const LOG_FILE_NAME: &str = "gracevault.log";
+pub const LOG_FILE_NAME: &str = "er-save.log";
 /// Rotated file name (previous generation).
-pub const LOG_OLD_FILE_NAME: &str = "gracevault.log.old";
+pub const LOG_OLD_FILE_NAME: &str = "er-save.log.old";
 /// Rotate before the active file would grow beyond this many bytes.
 pub const MAX_LOG_BYTES: u64 = 1024 * 1024;
 /// Maximum characters kept from `event` (rest is truncated).
@@ -81,7 +81,7 @@ pub fn init(log_dir: &Path, version: &str) -> Result<(), String> {
     let size = file.metadata().map(|m| m.len()).unwrap_or(0);
     let version_clean = sanitize_inline(version, 64);
     let header = format!(
-        "===== GraceVault log start version={} pid={} time={} =====",
+        "===== ER-Save log start version={} pid={} time={} =====",
         if version_clean.is_empty() {
             "unknown"
         } else {
@@ -378,7 +378,7 @@ mod tests {
         assert!(text.contains("instance: owner acquired"), "{text}");
         assert!(text.contains("hotkey.register: Save=F8 OK"), "{text}");
         assert!(text.contains("shutdown: bye"), "{text}");
-        assert_eq!(text.matches("===== GraceVault log start").count(), 2);
+        assert_eq!(text.matches("===== ER-Save log start").count(), 2);
         // One physical line per entry: 3 of our entries, one line each.
         // (Other modules' tests may log concurrently into the same file, so
         // count our own entries rather than the whole file.)
@@ -520,7 +520,7 @@ mod tests {
         log("after", "rotate");
         let text = fs::read_to_string(&active).unwrap();
         assert!(text.contains("after: rotate"));
-        assert!(text.contains("===== GraceVault log start"));
+        assert!(text.contains("===== ER-Save log start"));
         drop(cleanup);
     }
 

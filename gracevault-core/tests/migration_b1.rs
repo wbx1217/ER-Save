@@ -16,7 +16,6 @@ use gracevault_core::clock::{Clock, FakeClock};
 use gracevault_core::storage::*;
 use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension};
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -424,6 +423,7 @@ fn assert_unique_rp_index(db: &Path) {
     assert_unique_index_sql(&sql, &db.display().to_string());
 }
 
+#[allow(dead_code)]
 fn settings_json_from_conn(conn: &Connection) -> String {
     conn.query_row(
         "SELECT value FROM settings WHERE key = 'app_settings'",
@@ -433,6 +433,7 @@ fn settings_json_from_conn(conn: &Connection) -> String {
     .unwrap()
 }
 
+#[allow(dead_code)]
 fn settings_json_from_db(db: &Path) -> Option<String> {
     open_ro(db)
         .query_row(

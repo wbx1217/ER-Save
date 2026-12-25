@@ -1,11 +1,9 @@
-//! Small Windows-facing helpers for Batch 2: system appearance, reduced motion,
-//! and the two short synthesized chimes (C6→G6 for save, G5→E5→C5 for restore).
+//! Small Windows-facing helpers: system appearance, reduced motion,
+//! best-effort game thumbnail capture, and fatal startup alerts.
 //!
-//! Everything here is local and best-effort: sound failures never fail an
-//! operation; no registry writes are performed.
+//! Everything here is local and best-effort; no registry writes are performed.
 
 use std::cell::Cell;
-use std::sync::OnceLock;
 
 thread_local! {
     static SUPPRESS_PANIC_HOOK: Cell<bool> = const { Cell::new(false) };
@@ -61,8 +59,6 @@ pub fn test_hook_enabled(name: &str) -> bool {
 }
 
 #[cfg(windows)]
-use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONERROR, MB_OK, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
 };
@@ -85,22 +81,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     PW_RENDERFULLCONTENT,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Chime {
-    Save,
-    Restore,
-}
-
-impl Chime {
-    fn notes(self) -> &'static [(f32, u16)] {
-        // Frequencies in Hz, duration in ms. Short, gentle, and distinct.
-        match self {
-            Chime::Save => &[(1046.50, 85), (1567.98, 120)],
-            Chime::Restore => &[(783.99, 75), (659.25, 75), (523.25, 135)],
-        }
-    }
-}
 
 /// `true` when Windows is currently in the dark app appearance.
 pub fn system_dark() -> bool {
@@ -148,108 +128,7 @@ pub fn system_reduce_motion() -> bool {
     }
 }
 
-fn synth_wav(notes: &[(f32, u16)]) -> Vec<u8> {
-    const SAMPLE_RATE: u32 = 44_100;
-    const GAP_MS: u16 = 16;
-    let mut samples: Vec<i16> = Vec::new();
-    for &(freq, ms) in notes {
-        let total = (SAMPLE_RATE as f32 * ms as f32 / 1000.0).round() as usize;
-        let attack = ((SAMPLE_RATE as f32 * 0.008) as usize).min(total / 3);
-        let release = ((SAMPLE_RATE as f32 * 0.020) as usize).min(total / 2);
-        for i in 0..total {
-            let t = i as f32 / SAMPLE_RATE as f32;
-            let mut env = 1.0_f32;
-            if attack > 0 && i < attack {
-                env = i as f32 / attack as f32;
-            }
-            if release > 0 && i + release > total {
-                env = env.min((total - i) as f32 / release as f32);
-            }
-            // A little second harmonic makes the tone feel like a soft chime
-            // rather than a raw beep, while staying quiet (peak ~0.20).
-            let wave = (2.0 * std::f32::consts::PI * freq * t).sin() * 0.8
-                + (4.0 * std::f32::consts::PI * freq * t).sin() * 0.2;
-            samples.push((wave * env * 0.20 * i16::MAX as f32) as i16);
-        }
-        let gap = (SAMPLE_RATE as f32 * GAP_MS as f32 / 1000.0).round() as usize;
-        samples.extend(std::iter::repeat_n(0, gap));
-    }
-    let data_bytes = (samples.len() * 2) as u32;
-    let mut out = Vec::with_capacity(44 + data_bytes as usize);
-    out.extend_from_slice(b"RIFF");
-    out.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    out.extend_from_slice(b"WAVEfmt ");
-    out.extend_from_slice(&16u32.to_le_bytes());
-    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
-    out.extend_from_slice(&1u16.to_le_bytes()); // mono
-    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
-    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&16u16.to_le_bytes());
-    out.extend_from_slice(b"data");
-    out.extend_from_slice(&data_bytes.to_le_bytes());
-    for s in samples {
-        out.extend_from_slice(&s.to_le_bytes());
-    }
-    out
-}
-
-fn wav_for(chime: Chime) -> &'static [u8] {
-    static SAVE: OnceLock<Vec<u8>> = OnceLock::new();
-    static RESTORE: OnceLock<Vec<u8>> = OnceLock::new();
-    match chime {
-        Chime::Save => SAVE.get_or_init(|| synth_wav(Chime::Save.notes())),
-        Chime::Restore => RESTORE.get_or_init(|| synth_wav(Chime::Restore.notes())),
-    }
-}
-
-/// Play a short synthesized chime. Best-effort; never blocks or fails a write.
-/// `GV_MUTE_AUDIO=1` skips the hardware call (used by automated review scripts);
-/// `GV_SOUND_LOG=<path>` appends one line so scripts can prove the right chime
-/// was requested on success and that failures did not request one.
-pub fn play_chime(chime: Chime, sound_enabled: bool) {
-    let wav = wav_for(chime);
-    let muted_env = test_hook_enabled("GV_MUTE_AUDIO");
-    if let Some(path) = test_hook_env("GV_SOUND_LOG") {
-        use std::io::Write;
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-        {
-            let kind = match chime {
-                Chime::Save => "save",
-                Chime::Restore => "restore",
-            };
-            let _ = writeln!(
-                f,
-                "chime={} enabled={} muted_env={} wav_bytes={}",
-                kind,
-                sound_enabled,
-                muted_env,
-                wav.len()
-            );
-        }
-    }
-    if !sound_enabled || muted_env {
-        return;
-    }
-    #[cfg(windows)]
-    {
-        // PlaySoundW with SND_MEMORY|SND_ASYNC keeps the WAV bytes alive in the
-        // OnceLock and returns immediately. SND_NODEFAULT avoids the system
-        // beep fallback when no audio device is available.
-        unsafe {
-            PlaySoundW(
-                wav.as_ptr() as *const u16,
-                std::ptr::null_mut(),
-                SND_MEMORY | SND_ASYNC | SND_NODEFAULT,
-            );
-        }
-    }
-}
-
-/// Fatal startup message box (B2 keeps it simple; release builds have no console).
+/// Fatal startup message box (release builds have no console).
 pub fn fatal_message(title: &str, body: &str) {
     #[cfg(windows)]
     {
@@ -270,14 +149,10 @@ pub fn fatal_message(title: &str, body: &str) {
 
 /// Default production paths (used only when no CLI/env override is passed).
 pub fn default_paths() -> (std::path::PathBuf, std::path::PathBuf) {
-    // US-74: the old Tauri app's default vault directory is
-    // `%LOCALAPPDATA%\GraceVault\vault` (see legacy `default_vault_dir()`).
-    // The new app must open that same directory so the existing
-    // `index.db` (and blobs/thumbs) are migrated instead of silently creating
-    // a fresh empty vault one level above it. Logs stay in `...\GraceVault\logs`.
+    // Default vault lives in `%LOCALAPPDATA%\ER-Save\vault`, logs in `...\ER-Save\logs`.
     let vault = dirs::data_local_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
-        .join("GraceVault")
+        .join("ER-Save")
         .join("vault");
     let saves = dirs::config_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
@@ -629,34 +504,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wav_headers_and_lengths_are_well_formed() {
-        for chime in [Chime::Save, Chime::Restore] {
-            let wav = wav_for(chime);
-            assert_eq!(&wav[0..4], b"RIFF");
-            assert_eq!(&wav[8..12], b"WAVE");
-            assert_eq!(&wav[12..16], b"fmt ");
-            assert_eq!(&wav[36..40], b"data");
-            let declared = u32::from_le_bytes(wav[40..44].try_into().unwrap()) as usize;
-            assert_eq!(declared, wav.len() - 44);
-            assert!(wav.len() > 44 + 4_000);
-        }
-        assert_ne!(wav_for(Chime::Save), wav_for(Chime::Restore));
-    }
-
-    #[test]
-    fn default_vault_path_is_the_legacy_tauri_vault_subdir() {
+    fn default_vault_path_is_er_save_vault_subdir() {
         let (vault, saves) = default_paths();
         assert_eq!(
             vault.file_name().and_then(|n| n.to_str()),
             Some("vault"),
-            "new default must open legacy %LOCALAPPDATA%\\GraceVault\\vault"
+            "default vault must live in %LOCALAPPDATA%\\ER-Save\\vault"
         );
         assert_eq!(
             vault
                 .parent()
                 .and_then(|p| p.file_name())
                 .and_then(|n| n.to_str()),
-            Some("GraceVault")
+            Some("ER-Save")
         );
         assert_eq!(
             saves.file_name().and_then(|n| n.to_str()),
@@ -672,8 +532,9 @@ mod tests {
         assert!(ThemeChoice::Dark.resolve(false));
         assert!(!ThemeChoice::Light.resolve(true));
         assert_eq!(ThemeChoice::from_ui(Some("dark")), ThemeChoice::Dark);
-        assert_eq!(ThemeChoice::from_ui(None), ThemeChoice::System);
-        assert_eq!(ThemeChoice::Dark.next(), ThemeChoice::System);
+        assert_eq!(ThemeChoice::from_ui(None), ThemeChoice::Light);
+        assert_eq!(ThemeChoice::from_ui(Some("system")), ThemeChoice::System);
+        assert_eq!(ThemeChoice::Light.next(), ThemeChoice::Dark);
     }
 
     #[test]

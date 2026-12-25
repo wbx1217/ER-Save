@@ -30,12 +30,20 @@ debug = false
 [profile.dev.package.zstd-sys]
 debug = false
 
-# Production release profile: prioritize fast cold start & runtime speed while
-# stripping unused code/symbols to keep the Windows executable lean (US-76).
-# Keep default `panic = "unwind"` because `platform::capture_game_thumbnail`
-# uses `std::panic::catch_unwind` to degrade thumbnail errors to `None`.
+# Production release profile: aggressive cross-crate dead-code elimination
+# (`lto = "fat"` + `opt-level = "z"` + `strip = true`) to shrink the Windows
+# binary and resident code pages, while keeping peak speed (`opt-level = 3`) on
+# hashing & zstd compression. Keep default `panic = "unwind"` because
+# `platform::capture_game_thumbnail` uses `std::panic::catch_unwind`.
 [profile.release]
-opt-level = 3
-lto = "thin"
+opt-level = "z"
+lto = "fat"
 codegen-units = 1
-strip = "symbols"
+strip = true
+
+# Keep maximum speed for CPU-bound data-path crates (hashing, zstd compression).
+[profile.release.package.blake3]
+opt-level = 3
+
+[profile.release.package.zstd-sys]
+opt-level = 3

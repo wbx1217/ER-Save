@@ -2,7 +2,7 @@
 name = "gracevault-app"
 version = "0.2.0"
 edition = "2024"
-description = "GraceVault — 法环存档助手 (GPUI single-shell, Batch 2)"
+description = "ER-Save — 法环存档管理 (GPUI single-shell)"
 build = "build.rs"
 
 [lib]
@@ -10,14 +10,14 @@ name = "gracevault_app"
 path = "src/lib.rs"
 
 [[bin]]
-name = "gracevault-app"
+name = "er-save"
 path = "src/main.rs"
 
 [features]
 default = []
 # Enable test-only environment hooks (`GV_B5_EXPORT_DIR`, `GV_HUD_LOG`,
-# `GV_SOUND_LOG`, `GV_TRAY_AUTOSAVE`, `GV_AUTOSTART_VALUE`, `GV_MUTE_AUDIO`,
-# etc.) in release builds. Debug builds enable them automatically.
+# `GV_TRAY_AUTOSAVE`, `GV_AUTOSTART_VALUE`, etc.) in release builds. Debug
+# builds enable them automatically.
 test-hooks = []
 
 [dependencies]
@@ -40,9 +40,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_HiDpi",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Dwm",
     "Win32_Storage_Xps",
     "Win32_System_Threading",
-    "Win32_Media_Audio",
     "Win32_System_Registry",
     "Win32_System_Diagnostics_Debug",
     # B4: single-instance kernel objects, tray/notification area, keyboard

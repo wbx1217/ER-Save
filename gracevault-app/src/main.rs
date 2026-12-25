@@ -56,15 +56,15 @@ fn install_panic_hook(log_dir: &Path) {
             .unwrap_or_else(|| "unknown".to_string());
         let sanitized = desktop::logging::sanitize_text(&payload, 512);
         let summary = format!("location={location} message={sanitized}");
-        eprintln!("[gracevault] panic: {summary}");
+        eprintln!("[er-save] panic: {summary}");
         desktop::logging::log("panic", &summary);
         desktop::logging::shutdown();
 
         let body = format!(
-            "法环存档助手遇到意外错误并即将退出：\n{sanitized}\n\n位置：{location}\n日志：{}\n\n你的存档与保险库数据已受事务保护；可查看日志文件排查原因。",
+            "法环存档管理遇到意外错误并即将退出：\n{sanitized}\n\n位置：{location}\n日志：{}\n\n你的存档与保险库数据已受事务保护；可查看日志文件排查原因。",
             log_hint.display()
         );
-        platform::fatal_message("法环存档助手 · 意外错误", &body);
+        platform::fatal_message("法环存档管理 · 意外错误", &body);
     }));
 }
 
@@ -73,20 +73,20 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (default_vault, default_saves) = platform::default_paths();
     let vault_dir = arg_value(&args, "--vault-dir")
-        .or_else(|| std::env::var("GRACEVAULT_VAULT_DIR").ok())
+        .or_else(|| std::env::var("ER_SAVE_VAULT_DIR").ok())
         .map(PathBuf::from)
         .unwrap_or(default_vault);
     let save_root = arg_value(&args, "--save-root")
-        .or_else(|| std::env::var("GRACEVAULT_SAVE_ROOT").ok())
+        .or_else(|| std::env::var("ER_SAVE_SAVE_ROOT").ok())
         .map(PathBuf::from)
         .unwrap_or(default_saves);
     let log_dir = arg_value(&args, "--log-dir")
-        .or_else(|| std::env::var("GRACEVAULT_LOG_DIR").ok())
+        .or_else(|| std::env::var("ER_SAVE_LOG_DIR").ok())
         .map(PathBuf::from)
         .unwrap_or_else(|| {
             dirs::data_local_dir()
                 .unwrap_or_else(std::env::temp_dir)
-                .join("GraceVault")
+                .join("ER-Save")
                 .join("logs")
         });
     // US-68: production value name is `GraceVault`; CLI `--autostart-value`
@@ -111,7 +111,7 @@ fn main() {
     let instance_guard = match desktop::instance::acquire_or_wake(&desktop_tx) {
         desktop::instance::InstanceAcquire::Owner(guard) => guard,
         desktop::instance::InstanceAcquire::Duplicate => {
-            eprintln!("[gracevault] another instance is already running; wake event signalled; exiting duplicate");
+            eprintln!("[er-save] another instance is already running; wake event signalled; exiting duplicate");
             return;
         }
     };
@@ -134,7 +134,7 @@ fn main() {
             ),
         ),
         Err(err) => {
-            eprintln!("[gracevault] logging unavailable: {err}");
+            eprintln!("[er-save] logging unavailable: {err}");
             startup_warnings.push(format!(
                 "本地日志文件不可用：{err}（应用仍可使用；错误不会写入日志）"
             ));
@@ -172,16 +172,16 @@ fn main() {
             let log_hint = desktop::logging::log_path()
                 .unwrap_or_else(|| desktop::logging::log_file_path(&log_dir));
             let body = format!(
-                "无法打开 GraceVault 保险库：\n{}\n\n保险库：{}\n存档目录：{}\n日志：{}\n\n未修改任何数据。请检查目录权限或磁盘空间后重试。",
+                "无法打开 ER-Save 保险库：\n{}\n\n保险库：{}\n存档目录：{}\n日志：{}\n\n未修改任何数据。请检查目录权限或磁盘空间后重试。",
                 err.message,
                 vault_dir.display(),
                 save_root.display(),
                 log_hint.display()
             );
-            eprintln!("[gracevault] fatal: {body}");
+            eprintln!("[er-save] fatal: {body}");
             desktop::logging::log("startup.fatal", &err.message);
             desktop::logging::shutdown();
-            platform::fatal_message("法环存档助手 · 启动失败", &body);
+            platform::fatal_message("法环存档管理 · 启动失败", &body);
             std::process::exit(1);
         }
     };
@@ -233,7 +233,7 @@ fn main() {
     let pre_gpui_ms = started_at.elapsed().as_millis();
 
     eprintln!(
-        "[gracevault] app starting: vault={} saves={} theme={:?} size={}x{} client={}x{} reduce_motion={} pre_gpui_ms={}",
+        "[er-save] app starting: vault={} saves={} theme={:?} size={}x{} client={}x{} reduce_motion={} pre_gpui_ms={}",
         vault_dir.display(),
         save_root.display(),
         theme_override,
@@ -262,7 +262,7 @@ fn main() {
                 ))),
                 window_min_size: Some(size(px(min_client_w), px(min_client_h))),
                 titlebar: Some(TitlebarOptions {
-                    title: Some("法环存档助手".into()),
+                    title: Some(desktop::window::MAIN_WINDOW_TITLE.into()),
                     appears_transparent: false,
                     traffic_light_position: None,
                 }),

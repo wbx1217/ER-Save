@@ -94,9 +94,13 @@
 //! flow.
 
 use gpui_kit::*;
+use gracevault_app::theme::{dark as hud_palette, Palette, FONT_UI, TEXT_BASE, TEXT_XL};
 use std::cell::RefCell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
@@ -117,15 +121,8 @@ pub const HUD_MARGIN_PX: f32 = 24.0;
 /// Auto-hide delay in milliseconds (US-67: 2.2 s).
 pub const HUD_DURATION_MS: u64 = 2200;
 /// Hidden window title used to find our own HWND on the current thread.
-/// Also the window's Win32 title; the main window uses "法环存档助手".
-pub const HUD_WINDOW_TITLE: &str = "GraceVault HUD";
-
-/// Card background (close to the B2 dark toast / B2 HUD spike `0x10141C`).
-pub const HUD_BG: u32 = 0x10141C;
-/// Title colour on the dark card.
-pub const HUD_TITLE_FG: u32 = 0xFFFFFF;
-/// Subtitle colour on the dark card.
-pub const HUD_SUBTITLE_FG: u32 = 0xE6EDF7;
+/// Also the window's Win32 title; the main window uses "法环存档管理".
+pub const HUD_WINDOW_TITLE: &str = "ER-Save HUD";
 
 /// Enable click-through (`WS_EX_LAYERED | WS_EX_TRANSPARENT`) by default.
 /// Overridable with `GV_HUD_CLICK_THROUGH=0|1` (read on every show).
@@ -136,26 +133,25 @@ pub const DEFAULT_CLICK_THROUGH: bool = true;
 // ---------------------------------------------------------------------------
 
 /// Semantic tone of a HUD message. The accent bar colour differs per tone;
-/// the dark card keeps white title text for contrast in every tone.
+/// the dark card keeps high-contrast light text in every tone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HudTone {
     /// Positive confirmation (e.g. restored/saved via hotkey, B4).
     Success,
-    /// Failure feedback (e.g. auto backup failed). High-contrast red accent.
+    /// Failure feedback (e.g. auto backup failed). High-contrast crimson accent.
     Error,
-    /// Neutral information (default; brand gold accent, same as B2 HUD spike).
+    /// Neutral information (default; brand Grace Gold accent).
     #[default]
     Info,
 }
 
 impl HudTone {
-    /// Accent bar colour, aligned with the B2 dark palette
-    /// (`success = 0x72D397`, `danger = 0xFF9C93`, `gold = 0xF0C675`).
-    pub const fn accent(self) -> u32 {
+    /// Accent bar colour derived from the semantic dark theme palette.
+    pub fn accent_color(self, p: &gracevault_app::theme::Palette) -> Rgba {
         match self {
-            HudTone::Success => 0x72D397,
-            HudTone::Error => 0xFF9C93,
-            HudTone::Info => 0xF0C675,
+            HudTone::Success => p.success,
+            HudTone::Error => p.danger,
+            HudTone::Info => p.accent,
         }
     }
 
@@ -419,7 +415,7 @@ fn now_ms() -> i64 {
 }
 
 fn hud_log(msg: &str) {
-    let line = format!("[{:013}] [gracevault] HUD {msg}", now_ms());
+    let line = format!("[{:013}] [er-save] HUD {msg}", now_ms());
     eprintln!("{line}");
     if let Some(path) = gracevault_app::platform::test_hook_env("GV_HUD_LOG") {
         use std::io::Write;
@@ -554,6 +550,23 @@ fn apply_hud_win32(hwnd: isize, rect: &HudRect) {
             rect.w,
             rect.h,
             SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+        // Hardware-clipped rounded corners on Windows 11 with a dark obsidian
+        // border (prevents transparent corner white-halo artifacts over games
+        // and prevents light-mode OS white window borders). Safe no-op on Win10.
+        let corner = DWMWCP_ROUND;
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_WINDOW_CORNER_PREFERENCE as u32,
+            (&corner as *const i32).cast(),
+            std::mem::size_of::<i32>() as u32,
+        );
+        let border_color = Palette::colorref(hud_palette().hud_border);
+        let _ = DwmSetWindowAttribute(
+            h,
+            DWMWA_BORDER_COLOR as u32,
+            (&border_color as *const u32).cast(),
+            std::mem::size_of::<u32>() as u32,
         );
     }
 }
@@ -828,8 +841,10 @@ fn create_hud_window(cx: &mut App) {
         // (GPUI uses SW_SHOWNOACTIVATE when focus == false).
         focus: false,
         show: true,
-        // Transparent window + opaque rounded card (spike: `--rounded`).
-        window_background: WindowBackgroundAppearance::Transparent,
+        // Opaque swapchain + Win11 DWM hardware rounded corners (`DWMWCP_ROUND`)
+        // so corners are crisp over fullscreen/borderless games with zero white
+        // alpha-compositing artifacts.
+        window_background: WindowBackgroundAppearance::Opaque,
         is_resizable: false,
         is_movable: false,
         is_minimizable: false,
@@ -976,8 +991,8 @@ impl HudView {
 
 impl Render for HudView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let tone = self.message.tone;
-        let accent = tone.accent();
+        let p = hud_palette();
+        let accent = self.message.tone.accent_color(&p);
         let title = self.message.title.clone();
         let subtitle = self.message.subtitle.clone();
 
@@ -989,44 +1004,44 @@ impl Render for HudView {
             .gap(px(4.))
             .child(
                 div()
-                    .text_size(px(20.))
+                    .text_size(px(TEXT_XL))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(HUD_TITLE_FG))
+                    .text_color(p.hud_title_fg)
                     .truncate()
                     .child(title),
             );
         if !subtitle.is_empty() {
             column = column.child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(TEXT_BASE))
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(rgb(HUD_SUBTITLE_FG))
+                    .text_color(p.hud_subtitle_fg)
                     .truncate()
                     .child(subtitle),
             );
         }
 
-        // Opaque dark card, rounded corners (transparent window background),
-        // 4 px tone accent bar, 20 px semibold white title, 13 px subtitle.
+        // Opaque dark obsidian card filling 100% of the swapchain (corners are
+        // clipped cleanly by Win11 DWM `DWMWCP_ROUND`), 4 px tone accent bar,
+        // TEXT_XL semibold title, TEXT_BASE subtitle.
         // Deliberately static: no opacity/transform animation, so the text is
         // complete on the very first frame (D6: <= 100 ms, no input needed).
         div()
             .size_full()
-            .bg(rgb(HUD_BG))
-            .rounded(px(10.))
+            .bg(p.hud_bg)
             .flex()
             .flex_row()
             .items_center()
             .gap(px(12.))
             .px(px(18.))
-            .font_family("Microsoft YaHei UI")
+            .font_family(FONT_UI)
             .child(
                 div()
                     .flex_none()
                     .w(px(4.))
                     .h(px(44.))
                     .rounded(px(2.))
-                    .bg(rgb(accent)),
+                    .bg(accent),
             )
             .child(column)
     }
@@ -1076,14 +1091,13 @@ mod tests {
 
     #[test]
     fn hud_tone_accents_are_distinct_and_bright() {
+        let p = gracevault_app::theme::dark();
         let tones = [HudTone::Success, HudTone::Error, HudTone::Info];
-        assert_ne!(HudTone::Success.accent(), HudTone::Error.accent());
-        assert_ne!(HudTone::Error.accent(), HudTone::Info.accent());
+        assert_ne!(HudTone::Success.accent_color(&p), HudTone::Error.accent_color(&p));
+        assert_ne!(HudTone::Error.accent_color(&p), HudTone::Info.accent_color(&p));
         for t in tones {
-            let rgb = t.accent();
-            let luma = 0.2126 * ((rgb >> 16) & 0xFF) as f32
-                + 0.7152 * ((rgb >> 8) & 0xFF) as f32
-                + 0.0722 * (rgb & 0xFF) as f32;
+            let c = t.accent_color(&p);
+            let luma = (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) * 255.0;
             assert!(luma > 120.0, "accent for {:?} too dark on dark card", t);
         }
         assert_eq!(HudTone::default(), HudTone::Info);

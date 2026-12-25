@@ -37,16 +37,16 @@ pub const F9_DOUBLE_PRESS_WINDOW_MS: u64 = 3_000;
 pub const TRAY_RECENT_LIMIT: usize = 3;
 
 /// US-68: registry value name under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`.
-pub const AUTOSTART_VALUE_NAME: &str = "GraceVault";
+pub const AUTOSTART_VALUE_NAME: &str = "ER-Save";
 
 /// US-68: the per-user Run key (platform adapters write [`AUTOSTART_VALUE_NAME`]).
 pub const AUTOSTART_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 /// Default named kernel mutex for the single-instance guard (US-65).
-pub const DEFAULT_INSTANCE_MUTEX: &str = r"Local\GraceVault.SingleInstance.v1";
+pub const DEFAULT_INSTANCE_MUTEX: &str = r"Local\ER-Save.SingleInstance.v1";
 
 /// Default auto-reset wake event; a second instance signals it before exiting.
-pub const DEFAULT_INSTANCE_EVENT: &str = r"Local\GraceVault.SecondLaunch.v1";
+pub const DEFAULT_INSTANCE_EVENT: &str = r"Local\ER-Save.SecondLaunch.v1";
 
 /// Tray menu labels (kept here so the pure view model, the platform menu and
 /// tests all agree on the exact user-visible text).
@@ -56,7 +56,7 @@ pub const TRAY_SAVE_LABEL: &str = "保存当前存档";
 pub const TRAY_STAR_SAVE_LABEL: &str = "收藏保存";
 pub const TRAY_QUIT_LABEL: &str = "退出";
 /// Section header shown above the recent-snapshot entries.
-pub const TRAY_RECENT_HEADER: &str = "最近快照";
+pub const TRAY_RECENT_HEADER: &str = "最近存档";
 
 /// US-63 first-press hint text (the second press opens the restore confirmation).
 pub const F9_FIRST_PRESS_HINT: &str = "再按一次 F9 确认还原";
@@ -955,18 +955,17 @@ pub fn resolve_close_ask(choice: CloseAskChoice, remember: bool) -> CloseAskResu
 
 /// Close-ask dialog title (US-59).
 pub fn close_confirm_title() -> &'static str {
-    "关闭 GraceVault"
+    "关闭主窗口"
 }
 
-/// Close-ask dialog body (US-59): explain what each choice does, including that
-/// background auto-backup/hotkeys keep running after minimizing to tray.
+/// Close-ask dialog body (US-59): concise single-sentence explanation.
 pub fn close_confirm_body() -> &'static str {
-    "要如何处理主窗口？\n最小化到托盘：隐藏主窗口，后台自动备份、热键和托盘继续工作。\n直接退出：结束 GraceVault，正在进行的写操作会先完成。"
+    "最小化到托盘后，自动备份和热键会在后台继续运行。"
 }
 
-/// `以后都这样（可在设置改回）` checkbox label (US-59).
+/// Remember-choice checkbox label (US-59).
 pub fn close_remember_label() -> &'static str {
-    "以后都这样（可在设置改回）"
+    "记住我的选择（可在设置中修改）"
 }
 
 /// Button label for a close-ask choice (US-59).
@@ -1385,8 +1384,8 @@ pub fn default_instance_names() -> InstanceNames {
 pub fn test_instance_names(tag: &str) -> InstanceNames {
     let tag = sanitize_instance_tag(tag);
     InstanceNames {
-        mutex: format!(r"Local\GraceVault.Test.{tag}.SingleInstance.v1"),
-        wake_event: format!(r"Local\GraceVault.Test.{tag}.SecondLaunch.v1"),
+        mutex: format!(r"Local\ER-Save.Test.{tag}.SingleInstance.v1"),
+        wake_event: format!(r"Local\ER-Save.Test.{tag}.SecondLaunch.v1"),
     }
 }
 

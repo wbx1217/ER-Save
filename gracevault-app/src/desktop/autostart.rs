@@ -43,15 +43,15 @@ use winreg::enums::{HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE};
 
 use gracevault_core::desktop::{AUTOSTART_RUN_KEY, AUTOSTART_VALUE_NAME, autostart_command};
 
-/// Re-export of the core value name: production `GraceVault`.
+/// Re-export of the core value name: production `ER-Save`.
 pub const DEFAULT_VALUE_NAME: &str = AUTOSTART_VALUE_NAME;
 /// Re-export of the core Run key path (current user, not `HKLM`).
 pub const RUN_KEY: &str = AUTOSTART_RUN_KEY;
 
 /// Suggested dedicated value name for tests / runtime harnesses:
-/// `GraceVaultB4Test-<pid>`. Never use the production `"GraceVault"` in tests.
+/// `ERSaveTest-<pid>`. Never use the production `"ER-Save"` in tests.
 pub fn test_value_name(pid: u32) -> String {
-    format!("GraceVaultB4Test-{pid}")
+    format!("ERSaveTest-{pid}")
 }
 
 /// Path of the current executable for the autostart command, or a readable
@@ -84,7 +84,7 @@ fn validate_value_name(value_name: &str) -> Result<(), String> {
 fn production_write_guard(value_name: &str) -> Result<(), String> {
     if value_name == AUTOSTART_VALUE_NAME {
         return Err(
-            "测试中拒绝写/删真实自启值名 GraceVault；请使用 GraceVaultB4Test-<pid> 等专用值名"
+            "测试中拒绝写/删真实自启值名 ER-Save；请使用 ERSaveTest-<pid> 等专用值名"
                 .to_string(),
         );
     }
@@ -316,7 +316,7 @@ mod tests {
     fn test_name(tag: &str) -> String {
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("{}-{tag}-{n}", test_value_name(std::process::id()));
-        assert!(name.starts_with("GraceVaultB4Test-"));
+        assert!(name.starts_with("ERSaveTest-"));
         assert_ne!(name, AUTOSTART_VALUE_NAME);
         name
     }
@@ -666,18 +666,18 @@ mod tests {
 
     #[test]
     fn unit_test_build_refuses_production_value_name() {
-        // Must never write/delete the real `GraceVault` Run value from tests.
+        // Must never write/delete the real `ER-Save` Run value from tests.
         let err = apply_autostart(
             true,
-            Path::new(r"C:\x\gracevault-app.exe"),
+            Path::new(r"C:\x\er-save.exe"),
             AUTOSTART_VALUE_NAME,
         )
         .unwrap_err();
         assert!(err.contains("拒绝"), "{err}");
-        assert!(err.contains("GraceVaultB4Test"), "{err}");
+        assert!(err.contains("ERSaveTest"), "{err}");
         let err = apply_autostart(
             false,
-            Path::new(r"C:\x\gracevault-app.exe"),
+            Path::new(r"C:\x\er-save.exe"),
             AUTOSTART_VALUE_NAME,
         )
         .unwrap_err();

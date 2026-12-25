@@ -1,7 +1,7 @@
 //! Settings validation, preview and apply.
 //!
 //! B1 only persists/validates settings and performs the post-commit `max_keep`
-//! pruning. OS side effects (global hotkeys, auto-start, tray, sound) belong to
+//! pruning. OS side effects (global hotkeys, auto-start, tray) belong to
 //! later batches / the platform shell; this module never touches the registry
 //! or the OS.
 
@@ -28,8 +28,8 @@ impl AppService {
     ///
     /// Rules: `interval_minutes` 1..=180; `max_keep` 1..=500; `close_behavior`
     /// in `ask|tray|exit`; the four hotkeys must be non-empty and pairwise
-    /// distinct ignoring case and whitespace. `sound_enabled` and
-    /// `game_launch_path` (may be empty) are not restricted.
+    /// distinct ignoring case and whitespace. `game_launch_path` (may be empty)
+    /// is not restricted.
     pub fn validate_settings(&self, draft: &AppSettings) -> Vec<String> {
         validate_settings_impl(draft)
     }
@@ -93,7 +93,7 @@ impl AppService {
     /// - **never** computes or runs `max_keep` pruning, never asks for prune
     ///   confirmation and never runs the 30-day recycle-bin sweep;
     /// - never touches any other field (hotkeys, `auto_start`, `max_keep`,
-    ///   `interval_minutes`, `sound_enabled`, `game_launch_path`, …), and
+    ///   `interval_minutes`, `game_launch_path`, …), and
     ///   never emits `SnapshotsChanged` / `ProfilesChanged`;
     /// - on success bumps `state_version` and emits
     ///   [`ServiceEvent::SettingsChanged`] (the existing settings convention);
@@ -141,6 +141,31 @@ impl AppService {
             .map_err(|e| map_storage(e, "读取旧设置失败，未保存"))?;
         let mut next = old.clone();
         next.auto_start = enabled;
+        commit_single_field_settings(&mut inner, &old, &next)
+    }
+    /// Persist a single-profile game launch path override without pruning.
+    ///
+    /// Clearing a vanilla `ER0000.sl2` binding also clears the legacy global
+    /// `game_launch_path` so the profile genuinely reverts to Steam auto-detect.
+    pub fn set_profile_launch_path(
+        &self,
+        key: &ProfileKey,
+        path: &str,
+    ) -> Result<AppSettings, ServiceError> {
+        let mut inner = lock_inner(&self.inner);
+        let old = inner
+            .vault
+            .get_settings()
+            .map_err(|e| map_storage(e, "读取旧设置失败，未保存"))?;
+        let mut next = old.clone();
+        next.set_launch_path_for_profile(&key.steam_id, &key.filename, path.to_string());
+        if next
+            .launch_path_for_profile(&key.steam_id, &key.filename)
+            .is_none()
+            && crate::storage::is_vanilla_save_filename(&key.filename)
+        {
+            next.game_launch_path.clear();
+        }
         commit_single_field_settings(&mut inner, &old, &next)
     }
 }

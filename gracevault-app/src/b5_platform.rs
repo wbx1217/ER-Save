@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 
 /// Folder appended to the user's desktop (or Downloads/home fallback) for
 /// exported snapshots.
-pub const EXPORT_DIR_NAME: &str = "GraceVault-Exports";
+pub const EXPORT_DIR_NAME: &str = "ER-Save-Exports";
 
-/// Default export destination: `Desktop\GraceVault-Exports`, falling back to
+/// Default export destination: `Desktop\ER-Save-Exports`, falling back to
 /// Downloads, then the home directory, then the current directory.
 pub fn default_export_dir() -> PathBuf {
     dirs::desktop_dir()
@@ -940,15 +940,15 @@ mod tests {
     }
 
     #[test]
-    fn default_export_dir_ends_with_gracevault_exports() {
+    fn default_export_dir_ends_with_er_save_exports() {
         let dir = default_export_dir();
         assert_eq!(
             dir.file_name().and_then(|name| name.to_str()),
-            Some("GraceVault-Exports")
+            Some("ER-Save-Exports")
         );
         assert_eq!(
             dir.components().next_back(),
-            Some(Component::Normal(OsStr::new("GraceVault-Exports")))
+            Some(Component::Normal(OsStr::new("ER-Save-Exports")))
         );
         // Either an absolute desktop/downloads/home folder or the "." fallback.
         assert!(dir.is_absolute() || dir == Path::new(".").join(EXPORT_DIR_NAME));

@@ -16,13 +16,21 @@
 use crate::app::GraceApp;
 use crate::ui::widgets;
 use gracevault_app::model::ViewKind;
-use gracevault_app::theme::{self, FONT_NUM, FONT_UI, Palette, ThemeChoice};
+use gracevault_app::theme::{
+    self, FONT_NUM, FONT_UI, Palette, TEXT_BASE, TEXT_SM, TEXT_XS, tabular_features,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::component::theme::{ActiveTheme as _, Theme as ComponentTheme, ThemeMode};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+use std::path::Path;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+
+fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
 
 /// The app icon is embedded so the sidebar works from any working directory.
 fn app_icon() -> Arc<Image> {
@@ -34,14 +42,6 @@ fn app_icon() -> Arc<Image> {
         ))
     })
     .clone()
-}
-
-fn theme_icon(choice: ThemeChoice) -> IconName {
-    match choice {
-        ThemeChoice::System => IconName::Monitor,
-        ThemeChoice::Light => IconName::Sun,
-        ThemeChoice::Dark => IconName::Moon,
-    }
 }
 
 /// An icon that inherits the surrounding text colour, so hover / active colour
@@ -57,33 +57,7 @@ fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
 }
 
 fn soft_shadow(p: &Palette) -> BoxShadow {
-    BoxShadow::new(
-        px(0.),
-        px(1.),
-        hsla(0., 0., 0., if p.dark { 0.24 } else { 0.05 }),
-    )
-    .blur_radius(px(2.))
-}
-
-fn card_shadow(p: &Palette) -> BoxShadow {
-    BoxShadow::new(
-        px(0.),
-        px(1.),
-        hsla(0., 0., 0., if p.dark { 0.18 } else { 0.03 }),
-    )
-    .blur_radius(px(2.))
-}
-
-fn thumb_shadows(p: &Palette) -> Vec<BoxShadow> {
-    vec![
-        BoxShadow::new(
-            px(0.),
-            px(1.),
-            hsla(0., 0., 0., if p.dark { 0.30 } else { 0.08 }),
-        )
-        .blur_radius(px(2.)),
-        BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.04)).spread_radius(px(1.)),
-    ]
+    BoxShadow::new(px(0.), px(1.), p.shadow_soft.into()).blur_radius(px(2.))
 }
 
 fn side_label(text: &'static str, compact_h: bool, p: &Palette) -> Div {
@@ -92,7 +66,7 @@ fn side_label(text: &'static str, compact_h: bool, p: &Palette) -> Div {
         .pt(px(if compact_h { 2. } else { 4. }))
         .pb(px(if compact_h { 6. } else { 8. }))
         .px(px(10.))
-        .text_size(px(11.))
+        .text_size(px(TEXT_XS))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(p.text3)
         .line_height(relative(1.4))
@@ -142,7 +116,6 @@ pub fn render(
     let counts = app.model.state.output.counts.sidebar;
     let settings_open = app.model.state.settings_modal.is_some();
     let active_profile = app.model.state.active_profile.clone();
-    let theme_choice = app.theme_choice;
     let settings_handle = app.focus.nav_settings.clone().tab_stop(true);
 
     let mut sidebar = div()
@@ -197,7 +170,7 @@ pub fn render(
         .child(nav_item(
             "nav-all",
             ViewKind::All,
-            "全部快照",
+            "全部存档",
             IconName::Layers,
             16.,
             counts.all,
@@ -260,17 +233,19 @@ pub fn render(
         .gap(px(2.))
         .w_full()
         .when(rail, |d| d.items_center());
+    let readonly = active_profile.as_ref().map(|pr| pr.is_readonly).unwrap_or(false);
+    let can_toggle_readonly = active_profile.as_ref().map(|pr| pr.on_disk).unwrap_or(false)
+        && !app.model.is_busy()
+        && !app.model.state.profile_menu.readonly_busy;
     tools_nav = tools_nav
-        .child(tool_item(
-            "nav-journal",
-            "角色与卷宗",
-            IconName::BookOpen,
-            "查看当前快照的角色、属性与装备",
+        .child(boss_practice_item(
+            readonly,
+            can_toggle_readonly,
+            active_profile.as_ref().map(|pr| pr.on_disk).unwrap_or(false),
             rail,
             compact_h,
             p,
             cx,
-            GraceApp::act_open_journal,
         ))
         .child(tool_item(
             "nav-save-location",
@@ -283,25 +258,14 @@ pub fn render(
             cx,
             GraceApp::act_open_save_location,
         ))
-        .child(tool_item(
-            "nav-start-game",
-            "启动游戏",
-            IconName::Play,
-            "启动已配置或自动探测到的艾尔登法环",
+        .child(settings_item(
+            settings_open,
             rail,
             compact_h,
             p,
+            &settings_handle,
             cx,
-            GraceApp::act_start_game,
-        ))
-        .child(settings_item(
-        settings_open,
-        rail,
-        compact_h,
-        p,
-        &settings_handle,
-        cx,
-    ));
+        ));
     tools = tools.child(tools_nav);
     scroll = scroll.child(tools);
 
@@ -336,14 +300,50 @@ pub fn render(
         .border_color(p.line)
         .when(rail, |d| d.items_center());
 
-    if rail {
-        bottom = bottom.child(theme_cycle_button(theme_choice, p, cx));
-    } else {
-        bottom = bottom.child(appearance_row(theme_choice, compact_h, p, cx));
-    }
+    let unbound_mod = app.model.active_profile_needs_launch_binding();
+    let multi_profiles = app.model.state.profiles.len() >= 2;
+    let menu_open = app.model.state.profile_menu.open;
+    let bound_exe = active_profile.as_ref().and_then(|pr| {
+        app.model
+            .state
+            .settings
+            .display_launch_path_for_profile(&pr.steam_id, &pr.filename)
+            .map(|full| {
+                Path::new(full)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(full)
+                    .to_string()
+            })
+    });
+    let profile_line = match active_profile.as_ref() {
+        Some(pr) => pr.display_name.clone(),
+        None => "未发现存档".to_string(),
+    };
+    let launch_sub = match active_profile.as_ref() {
+        Some(_) if unbound_mod => "未绑定启动程序".to_string(),
+        Some(pr) if !pr.on_disk => {
+            format!("仅存于备份 · {}", bound_exe.unwrap_or_else(|| "未绑定".to_string()))
+        }
+        Some(_) => match bound_exe {
+            Some(exe) => exe,
+            None => "Steam 自动探测".to_string(),
+        },
+        None => "点击配置启动路径".to_string(),
+    };
 
-    bottom = bottom.child(profile_card(
+    bottom = bottom.child(launch_profile_deck(
         active_profile.as_ref(),
+        profile_line,
+        launch_sub,
+        unbound_mod,
+        multi_profiles,
+        menu_open,
+        app.profile_menu_seq,
+        app.profile_switch_seq,
+        app.model.game_running(),
+        app.model.launch_in_progress(),
         rail,
         compact_h,
         p,
@@ -353,17 +353,15 @@ pub fn render(
 
     if !rail {
         let (dot, halo, label) = match active_profile.as_ref() {
-            Some(profile) if profile.on_disk => (
-                p.success,
-                p.success_soft,
+            Some(profile) if profile.on_disk => {
                 if app.model.game_running() {
-                    "已就绪 · 游戏运行中"
+                    (p.success, p.success_soft, "游戏运行中")
                 } else {
-                    "已就绪 · 游戏未运行"
-                },
-            ),
-            Some(_) => (p.gold, p.gold_soft, "仅存于备份"),
-            None => (p.text3, p.hover, "未就绪"),
+                    (p.warn, p.warn_soft, "游戏未运行")
+                }
+            }
+            Some(_) => (p.warn, p.warn_soft, "仅存于备份"),
+            None => (p.text3, p.hover, "未发现存档"),
         };
         bottom = bottom.child(
             div()
@@ -387,7 +385,7 @@ pub fn render(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(TEXT_XS))
                         .font_family(FONT_UI)
                         .text_color(p.text2)
                         .whitespace_nowrap()
@@ -415,7 +413,7 @@ pub fn render(
                     .tooltip(move |_, cx| widgets::tooltip_view(auto_tip.clone(), &p_tip, cx))
                     .px(px(4.))
                     .w_full()
-                    .text_size(px(10.5))
+                    .text_size(px(TEXT_XS))
                     .font_family(FONT_UI)
                     .line_height(relative(1.45))
                     .text_color(p.text3)
@@ -496,10 +494,14 @@ fn nav_item(
             d.w_full().gap(px(9.)).pl(px(10.)).pr(px(10.))
         })
         .when(active, |d| {
-            d.bg(p.nav_active)
-                .border_1()
-                .border_color(p.nav_active_border)
-                .shadow(vec![soft_shadow(p)])
+            let mut d = d.bg(p.nav_active).shadow(vec![soft_shadow(p)]);
+            if !rail {
+                d = d.shadow(vec![
+                    BoxShadow::new(px(2.5), px(0.), p.accent.into()).inset(),
+                    soft_shadow(p),
+                ]);
+            }
+            d
         })
         .when(!active, move |d| {
             d.hover(move |s| s.bg(p.nav_hover).text_color(p.text))
@@ -527,7 +529,7 @@ fn nav_item(
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
-                    .text_size(px(12.5))
+                    .text_size(px(TEXT_BASE))
                     .font_family(FONT_UI)
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
@@ -543,7 +545,8 @@ fn nav_item(
                     .min_w(px(18.))
                     .text_right()
                     .font_family(FONT_NUM)
-                    .text_size(px(11.))
+                    .font_features(tabular_features())
+                    .text_size(px(TEXT_XS))
                     .font_weight(if active {
                         FontWeight::SEMIBOLD
                     } else {
@@ -601,9 +604,7 @@ fn settings_item(
             d.w_full().gap(px(9.)).pl(px(10.)).pr(px(10.))
         })
         .when(open, |d| {
-            d.bg(p.seg_strong_bg)
-                .border_1()
-                .border_color(p.line)
+            d.bg(p.nav_active)
         })
         .when(!open, move |d| {
             d.hover(move |s| s.bg(p.nav_hover).text_color(p.text))
@@ -628,9 +629,9 @@ fn settings_item(
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .text_size(px(12.))
+                .text_size(px(TEXT_SM))
                 .font_family(FONT_UI)
-                .font_weight(FontWeight(450.))
+                .font_weight(FontWeight::MEDIUM)
                 .line_height(relative(1.4))
                 .child("设置"),
         );
@@ -638,7 +639,134 @@ fn settings_item(
     item
 }
 
-/// B5 tool entry (角色与卷宗 / 打开存档位置 / 启动游戏): same visual language as
+#[allow(clippy::too_many_arguments)]
+fn boss_practice_item(
+    readonly: bool,
+    enabled: bool,
+    on_disk: bool,
+    rail: bool,
+    compact_h: bool,
+    p: &Palette,
+    cx: &mut Context<GraceApp>,
+) -> AnyElement {
+    use gpui_kit::base::A11yDisabledExt as _;
+    let height = if rail {
+        if compact_h { 32. } else { 38. }
+    } else if compact_h {
+        32.
+    } else {
+        34.
+    };
+    let icon = if readonly {
+        IconName::ShieldCheck
+    } else {
+        IconName::Shield
+    };
+    let icon_color = if readonly { p.accent_ink } else { p.text3 };
+    let group_name: SharedString = "nav-boss-practice".into();
+    let tip_text: SharedString = if !on_disk {
+        "当前存档文件不存在，无法开启只读保护".into()
+    } else if rail {
+        if readonly {
+            "Boss 练习（已开启）：当前存档为只读，练 Boss 时不会被游戏覆盖".into()
+        } else {
+            "Boss 练习：开启后将存档设为只读，练 Boss 时防止覆盖存档".into()
+        }
+    } else {
+        "开启后会将当前存档设为只读，练 Boss 死亡或失误时无法覆盖存档".into()
+    };
+    let p_tip = *p;
+    let mut item = div()
+        .id("nav-boss-practice")
+        .role(Role::Switch)
+        .aria_label(format!(
+            "Boss 练习：{}",
+            if readonly { "已开启" } else { "已关闭" }
+        ))
+        .aria_description("开启后将当前存档设为只读，防止练 Boss 时覆盖存档")
+        .aria_toggled(if readonly { Toggled::True } else { Toggled::False })
+        .focusable()
+        .tab_stop(enabled)
+        .flex()
+        .items_center()
+        .h(px(height))
+        .rounded(px(if rail { 10. } else { 9. }))
+        .text_color(if readonly { p.text } else { p.text2 })
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(tip_text.clone(), &p_tip, cx))
+        .when(rail, |d| {
+            d.w(px(44.))
+                .justify_center()
+                .when(readonly, |d| d.bg(p.accent_soft))
+        })
+        .when(!rail, |d| {
+            d.w_full().gap(px(9.)).pl(px(10.)).pr(px(8.))
+        })
+        .when(enabled, move |d| {
+            d.cursor_pointer()
+                .hover(move |s| {
+                    s.bg(if rail && readonly {
+                        p.accent_soft2
+                    } else {
+                        p.nav_hover
+                    })
+                    .text_color(p.text)
+                })
+                .on_click(cx.listener(|this, _, window, cx| this.act_toggle_readonly(window, cx)))
+        })
+        .when(!enabled, |d| d.opacity(0.55).cursor_default())
+        .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
+        .group(group_name.clone())
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_shrink_0()
+                .text_color(icon_color)
+                .group_hover(group_name.clone(), move |s| {
+                    s.text_color(if readonly { p.accent_ink } else { p.text2 })
+                })
+                .child(inherited_icon(icon, 16.)),
+        );
+    if !rail {
+        let thumb_shadow = BoxShadow::new(px(0.), px(1.), p.shadow_thumb.into()).blur_radius(px(2.));
+        item = item
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .truncate()
+                    .text_size(px(TEXT_SM))
+                    .font_family(FONT_UI)
+                    .font_weight(FontWeight::MEDIUM)
+                    .line_height(relative(1.4))
+                    .child("Boss 练习"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_shrink_0()
+                    .w(px(30.))
+                    .h(px(17.))
+                    .p(px(2.))
+                    .rounded(px(8.5))
+                    .bg(if readonly { p.accent } else { p.line_strong })
+                    .when(readonly, |d| d.justify_end())
+                    .when(!readonly, |d| d.justify_start())
+                    .child(
+                        div()
+                            .size(px(13.))
+                            .rounded(px(6.5))
+                            .bg(p.surface)
+                            .shadow(vec![thumb_shadow]),
+                    ),
+            );
+    }
+    item.a11y_disabled(!enabled).into_any_element()
+}
+
+/// B5 tool entry (打开存档位置): same visual language as
 /// `settings_item`, without a long-lived focus handle. `aria_label` is the
 /// visible label so UIA can locate the button by its stable name (also in rail
 /// mode, where only the icon is shown).
@@ -708,7 +836,7 @@ fn tool_item(
                 .flex_1()
                 .min_w(px(0.))
                 .truncate()
-                .text_size(px(12.))
+                .text_size(px(TEXT_SM))
                 .font_family(FONT_UI)
                 .font_weight(FontWeight::MEDIUM)
                 .line_height(relative(1.4))
@@ -718,267 +846,387 @@ fn tool_item(
     item
 }
 
-fn appearance_row(
-    choice: ThemeChoice,
-    compact_h: bool,
-    p: &Palette,
-    cx: &mut Context<GraceApp>,
-) -> Stateful<Div> {
-    let _ = compact_h;
-    div()
-        .id("appearance-row")
-        .flex()
-        .items_center()
-        .justify_between()
-        .w_full()
-        .min_h(px(28.))
-        .pl(px(8.))
-        .pr(px(2.))
-        .pb(px(2.))
-        .child(
-            div()
-                .text_size(px(11.5))
-                .font_family(FONT_UI)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(p.text3)
-                .line_height(relative(1.4))
-                .child("外观"),
-        )
-        .child(
-            div()
-                .id("theme-seg")
-                .role(Role::Group)
-                .aria_label("外观模式")
-                .flex()
-                .items_center()
-                .h(px(28.))
-                .p(px(2.))
-                .rounded(px(8.))
-                .bg(p.seg_strong_bg)
-                .child(theme_button(ThemeChoice::System, choice, p, cx))
-                .child(theme_button(ThemeChoice::Light, choice, p, cx))
-                .child(theme_button(ThemeChoice::Dark, choice, p, cx)),
-        )
-}
-
-fn theme_button(
-    choice: ThemeChoice,
-    current: ThemeChoice,
-    p: &Palette,
-    cx: &mut Context<GraceApp>,
-) -> Stateful<Div> {
-    let selected = choice == current;
-    let fg = if selected { p.text } else { p.text3 };
-    let tip: SharedString = format!("外观：{}", choice.label()).into();
-    let p_tip = *p;
-    div()
-        .id(format!("theme-choice-{}", choice.as_str()))
-        .role(Role::Button)
-        .aria_label(tip.clone())
-        .aria_toggled(if selected {
-            Toggled::True
-        } else {
-            Toggled::False
-        })
-        .aria_description("外观模式")
-        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
-        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .w(px(28.))
-        .h(px(24.))
-        .rounded(px(6.))
-        .text_color(fg)
-        .when(selected, |d| {
-            d.bg(p.seg_thumb).shadow(thumb_shadows(p))
-        })
-        .when(!selected, move |d| d.hover(move |s| s.text_color(p.text)))
-        .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.act_theme(choice, window, cx)
-        }))
-        .child(inherited_icon(theme_icon(choice), 14.))
-}
-
-fn theme_cycle_button(
-    choice: ThemeChoice,
-    p: &Palette,
-    cx: &mut Context<GraceApp>,
-) -> Stateful<Div> {
-    let tip: SharedString = format!("切换外观（当前：{}）", choice.label()).into();
-    let p_tip = *p;
-    div()
-        .id("theme-cycle")
-        .role(Role::Button)
-        .aria_label(tip.clone())
-        .aria_description(format!("外观：{}（点击切换）", choice.label()))
-        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
-        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
-        .focusable()
-        .tab_stop(true)
-        .cursor_pointer()
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(38.))
-        .rounded(px(10.))
-        .text_color(p.text2)
-        .hover(move |s| s.bg(p.nav_hover).text_color(p.text))
-        .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
-        .on_click(cx.listener(|this, _, window, cx| this.act_theme_cycle(window, cx)))
-        .child(inherited_icon(theme_icon(choice), 16.))
-}
-
-fn profile_card(
+#[allow(clippy::too_many_arguments)]
+fn launch_profile_deck(
     profile: Option<&gracevault_app::model::SaveProfile>,
+    profile_line: String,
+    launch_sub: String,
+    unbound_mod: bool,
+    multi_profiles: bool,
+    menu_open: bool,
+    menu_seq: u64,
+    switch_seq: u64,
+    game_running: bool,
+    launching: bool,
     rail: bool,
     compact_h: bool,
     p: &Palette,
     handle: &FocusHandle,
     cx: &mut Context<GraceApp>,
 ) -> Stateful<Div> {
-    let (name, file, has_profile) = match profile {
-        Some(profile) => {
-            let display = profile.display_name.trim();
-            let name = if display.is_empty() {
-                "艾尔登法环存档".to_string()
-            } else {
-                display.to_string()
-            };
-            let file = if profile.on_disk {
-                profile.filename.clone()
-            } else {
-                format!("仅在备份中 · {}", profile.filename)
-            };
-            (name, file, true)
-        }
-        None => ("未发现存档".to_string(), "—".to_string(), false),
-    };
-    let aria = if has_profile {
-        format!("当前档案：{name}，{file}")
+    let launch_title = if launching {
+        "正在启动…"
+    } else if game_running {
+        "游戏运行中"
+    } else if unbound_mod {
+        "绑定并开始"
     } else {
-        format!("当前档案：{name}")
+        "开始游戏"
     };
-
-    let readonly = profile.map(|pr| pr.is_readonly).unwrap_or(false);
-    let tip: SharedString = if has_profile {
-        if readonly {
-            format!("档案：{name} · 只读练 Boss（点击切换或调整）").into()
-        } else {
-            format!("档案：{name}（点击切换档案或开启只读练 Boss）").into()
-        }
+    let launch_tip: SharedString = if launching {
+        "正在启动艾尔登法环…".into()
+    } else if game_running {
+        "艾尔登法环正在运行中".into()
+    } else if unbound_mod {
+        "当前 Mod 存档尚未绑定启动程序，点击前往绑定".into()
     } else {
-        "未发现存档（点击查看档案）".into()
+        "按当前存档绑定的启动路径开始游戏".into()
     };
+    let switch_tip: SharedString = match profile {
+        Some(pr) => format!(
+            "{}（{}）· {}（点击切换存档或配置启动路径）",
+            pr.display_name, pr.filename, launch_sub
+        )
+        .into(),
+        None => "点击查看档案与配置启动路径".into(),
+    };
+    let enabled = !launching;
     let p_tip = *p;
 
     if rail {
+        let switch_icon = if multi_profiles {
+            IconName::ArrowLeftRight
+        } else {
+            IconName::SlidersHorizontal
+        };
         return div()
-            .id("profile-card")
-            .role(Role::Button)
-            .aria_label(format!("{aria}，打开档案切换"))
-            .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
-            .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
-            .focusable()
-            .tab_stop(true)
-            .track_focus(handle)
-            .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| this.act_toggle_profile_menu(window, cx)))
+            .id("launch-profile-deck")
+            .flex()
+            .flex_col()
+            .items_center()
+            .flex_shrink_0()
+            .p(px(4.))
+            .gap(px(4.))
+            .rounded(px(12.))
+            .bg(p.profile_bg)
+            .border_1()
+            .border_color(if unbound_mod { p.warn_border } else { p.line })
+            .child(
+                div()
+                    .id("profile-card")
+                    .role(Role::Button)
+                    .aria_label(launch_title)
+                    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| widgets::tooltip_view(launch_tip.clone(), &p_tip, cx))
+                    .focusable()
+                    .tab_stop(enabled)
+                    .track_focus(handle)
+                    .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(move |s| s.bg(p.accent_hover))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.act_start_game(window, cx)
+                            }))
+                    })
+                    .when(!enabled, |d| d.opacity(0.65).cursor_default())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .size(px(34.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .bg(if game_running {
+                        p.success_soft
+                    } else if unbound_mod {
+                        p.warn_soft
+                    } else {
+                        p.accent
+                    })
+                    .child(img(app_icon()).size_full().object_fit(ObjectFit::Cover)),
+            )
+            .child(
+                div()
+                    .id("sidebar-profile-switcher")
+                    .role(Role::Button)
+                    .aria_label("档案与启动路径")
+                    .aria_keyshortcuts("Ctrl+P")
+                    .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+                    .tooltip(move |_, cx| {
+                        widgets::tooltip_view_with_shortcut(
+                            switch_tip.clone(),
+                            Some("Ctrl+P".into()),
+                            &p_tip,
+                            cx,
+                        )
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.act_toggle_profile_menu(window, cx)
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(34.))
+                    .h(px(26.))
+                    .rounded(px(7.))
+                    .when(menu_open, |d| d.bg(p.accent_soft))
+                    .hover(move |s| s.bg(p.hover))
+                    .text_color(if menu_open {
+                        p.accent_ink
+                    } else if unbound_mod {
+                        p.warn
+                    } else {
+                        p.text2
+                    })
+                    .child(inherited_icon(switch_icon, 14.)),
+            );
+    }
+
+    let right_icon_el = if multi_profiles {
+        let chevron_color = if menu_open { p.accent_ink } else { p.text3 };
+        if menu_seq > 0 {
+            svg()
+                .path(IconName::ChevronDown.path())
+                .flex_shrink_0()
+                .size(px(13.))
+                .text_color(chevron_color)
+                .with_animation(
+                    ("side-profile-chevron", menu_seq),
+                    Animation::new(Duration::from_millis(180)).with_easing(ease_out_cubic),
+                    move |el, delta| {
+                        let angle = if menu_open {
+                            delta * 0.5
+                        } else {
+                            (1.0 - delta) * 0.5
+                        };
+                        el.with_transformation(Transformation::rotate(percentage(angle)))
+                    },
+                )
+                .into_any_element()
+        } else {
+            svg()
+                .path(IconName::ChevronDown.path())
+                .flex_shrink_0()
+                .size(px(13.))
+                .text_color(chevron_color)
+                .when(menu_open, |s| {
+                    s.with_transformation(Transformation::rotate(percentage(0.5)))
+                })
+                .into_any_element()
+        }
+    } else {
+        svg()
+            .path(IconName::SlidersHorizontal.path())
+            .flex_shrink_0()
+            .size(px(13.))
+            .text_color(if menu_open { p.accent_ink } else { p.text3 })
+            .into_any_element()
+    };
+
+    let sub_color = if unbound_mod { p.warn } else { p.text3 };
+    let sub_el = if switch_seq > 0 {
+        div()
+            .truncate()
+            .text_size(px(TEXT_XS))
+            .font_family(FONT_UI)
+            .font_weight(if unbound_mod {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .line_height(relative(1.25))
+            .text_color(sub_color)
+            .child(launch_sub.clone())
+            .with_animation(
+                ("side-launch-sub-switch", switch_seq),
+                Animation::new(Duration::from_millis(200)).with_easing(ease_out_cubic),
+                |el, t| el.opacity(0.4 + 0.6 * t),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .truncate()
+            .text_size(px(TEXT_XS))
+            .font_family(FONT_UI)
+            .font_weight(if unbound_mod {
+                FontWeight::SEMIBOLD
+            } else {
+                FontWeight::NORMAL
+            })
+            .line_height(relative(1.25))
+            .text_color(sub_color)
+            .child(launch_sub.clone())
+            .into_any_element()
+    };
+
+    let avatar_el = if switch_seq > 0 {
+        div()
             .flex()
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .size(px(42.))
-            .rounded(px(12.))
-            .bg(p.profile_bg)
-            .border_1()
-            .border_color(p.line)
-            .shadow(vec![card_shadow(p)])
-            .child(
-                img(app_icon())
-                    .size(px(30.))
-                    .rounded(px(7.))
-                    .when(!has_profile, |d| d.opacity(0.55)),
-            );
-    }
+            .size(px(28.))
+            .rounded(px(7.))
+            .overflow_hidden()
+            .child(img(app_icon()).size_full().object_fit(ObjectFit::Cover))
+            .with_animation(
+                ("side-avatar-switch", switch_seq),
+                Animation::new(Duration::from_millis(200)).with_easing(ease_out_cubic),
+                |el, t| el.opacity(0.5 + 0.5 * t),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(28.))
+            .rounded(px(7.))
+            .overflow_hidden()
+            .child(img(app_icon()).size_full().object_fit(ObjectFit::Cover))
+            .into_any_element()
+    };
 
-    let avatar_size = if compact_h { 28. } else { 32. };
-    let img_size = if compact_h { 23. } else { 26. };
-    div()
-        .id("profile-card")
+    let switcher_row = div()
+        .id("sidebar-profile-switcher")
         .role(Role::Button)
-        .aria_label(format!("{aria}，打开档案切换"))
+        .aria_label(format!("档案与启动路径，当前：{profile_line}，{launch_sub}"))
+        .aria_keyshortcuts("Ctrl+P")
         .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
-        .tooltip(move |_, cx| widgets::tooltip_view(tip.clone(), &p_tip, cx))
+        .tooltip(move |_, cx| {
+            widgets::tooltip_view_with_shortcut(
+                switch_tip.clone(),
+                Some("Ctrl+P".into()),
+                &p_tip,
+                cx,
+            )
+        })
         .focusable()
         .tab_stop(true)
-        .track_focus(handle)
         .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
         .cursor_pointer()
-        .hover(move |s| s.bg(p.hover))
+        .when(menu_open, |d| d.bg(p.accent_soft))
+        .hover(move |s| {
+            s.bg(if menu_open {
+                p.accent_soft2
+            } else {
+                p.hover
+            })
+        })
         .on_click(cx.listener(|this, _, window, cx| this.act_toggle_profile_menu(window, cx)))
         .flex()
         .items_center()
-        .gap(px(9.))
+        .gap(px(8.))
         .w_full()
-        .flex_shrink_0()
-        .rounded(px(10.))
-        .bg(p.profile_bg)
-        .border_1()
-        .border_color(p.line)
-        .px(px(if compact_h { 8. } else { 9. }))
-        .py(px(if compact_h { 6. } else { 8. }))
-        .shadow(vec![card_shadow(p)])
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .size(px(avatar_size))
-                .rounded(px(if compact_h { 8. } else { 9. }))
-                .bg(p.avatar_bg)
-                .border_1()
-                .border_color(p.avatar_border)
-                .overflow_hidden()
-                .child(
-                    img(app_icon())
-                        .size(px(img_size))
-                        .rounded(px(5.))
-                        .when(!has_profile, |d| d.opacity(0.55)),
-                ),
-        )
+        .rounded(px(8.))
+        .px(px(6.))
+        .py(px(5.))
+        .child(avatar_el)
         .child(
             div()
                 .flex()
                 .flex_col()
                 .flex_1()
                 .min_w(px(0.))
-                .gap(px(2.))
+                .gap(px(1.))
                 .child(
                     div()
                         .truncate()
-                        .text_size(px(12.5))
+                        .text_size(px(TEXT_XS))
                         .font_family(FONT_UI)
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(1.25))
                         .text_color(p.text)
-                        .child(name),
+                        .child(profile_line),
                 )
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(10.5))
-                        .font_family(FONT_UI)
-                        .font_weight(FontWeight(450.))
-                        .line_height(relative(1.25))
-                        .text_color(p.text3)
-                        .child(file),
-                ),
+                .child(sub_el),
         )
+        .child(right_icon_el);
+
+    let (btn_bg, btn_fg, btn_border, btn_hover) = if game_running {
+        (p.success_soft, p.success, Some(p.success_border), p.success_soft)
+    } else if unbound_mod {
+        (p.warn_soft, p.warn, Some(p.warn_border), p.hover)
+    } else {
+        (p.accent, p.on_accent, None, p.accent_hover)
+    };
+    let btn_icon = if launching {
+        svg()
+            .path(IconName::LoaderCircle.path())
+            .flex_shrink_0()
+            .size(px(12.))
+            .text_color(btn_fg)
+            .with_animation(
+                "launch-spinner",
+                Animation::new(Duration::from_millis(850)).repeat(),
+                |el, delta| el.with_transformation(Transformation::rotate(percentage(delta))),
+            )
+            .into_any_element()
+    } else {
+        div()
+            .flex()
+            .items_center()
+            .text_color(btn_fg)
+            .child(inherited_icon(IconName::Play, 12.))
+            .into_any_element()
+    };
+
+    let launch_btn = div()
+        .id("profile-card")
+        .role(Role::Button)
+        .aria_label(launch_title)
+        .tooltip_show_delay(widgets::TOOLTIP_SHOW_DELAY)
+        .tooltip(move |_, cx| widgets::tooltip_view(launch_tip.clone(), &p_tip, cx))
+        .focusable()
+        .tab_stop(enabled)
+        .track_focus(handle)
+        .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
+        .when(enabled, move |d| {
+            d.cursor_pointer()
+                .hover(move |s| s.bg(btn_hover))
+                .active(|s| s.opacity(0.88))
+                .on_click(cx.listener(|this, _, window, cx| this.act_start_game(window, cx)))
+        })
+        .when(!enabled, |d| d.opacity(0.7).cursor_default())
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .w_full()
+        .h(px(if compact_h { 30. } else { 34. }))
+        .rounded(px(8.))
+        .bg(btn_bg)
+        .when_some(btn_border, |d, bc| d.border_1().border_color(bc))
+        .shadow(vec![soft_shadow(p)])
+        .child(btn_icon)
+        .child(
+            div()
+                .text_size(px(TEXT_SM))
+                .font_family(FONT_UI)
+                .font_weight(FontWeight::SEMIBOLD)
+                .line_height(relative(1.1))
+                .text_color(btn_fg)
+                .whitespace_nowrap()
+                .child(launch_title),
+        );
+
+    div()
+        .id("launch-profile-deck")
+        .flex()
+        .flex_col()
+        .w_full()
+        .flex_shrink_0()
+        .rounded(px(12.))
+        .bg(p.profile_bg)
+        .border_1()
+        .border_color(if unbound_mod { p.warn_border } else { p.line })
+        .p(px(7.))
+        .gap(px(6.))
+        .child(switcher_row)
+        .child(launch_btn)
 }

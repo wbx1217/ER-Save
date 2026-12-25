@@ -282,7 +282,6 @@ fn settings_v1_draft_dirty_discard_and_step_clamp() {
         assert_eq!(m.initial_interval_minutes, 10);
         assert_eq!(m.draft.max_keep, 30);
         assert_eq!(m.initial_max_keep, 30);
-        assert!(m.initial_sound);
         assert!(!m.is_dirty());
         assert!(m.dirty_fields().is_empty());
         assert!(m.errors.is_empty());
@@ -328,9 +327,6 @@ fn settings_v1_draft_dirty_discard_and_step_clamp() {
     );
     assert!(h.mm().set_max_keep_text("30"));
     assert!(!h.m().is_settings_dirty());
-    assert!(h.mm().set_sound_draft(false));
-    assert!(h.mm().set_sound_draft(true));
-    assert!(!h.m().is_settings_dirty());
 
     // Step buttons clamp to the validated ranges.
     assert_eq!(h.mm().step_interval_draft(1), Some(11));
@@ -350,7 +346,6 @@ fn settings_v1_draft_dirty_discard_and_step_clamp() {
     assert!(cur.auto_backup_enabled);
     assert_eq!(cur.interval_minutes, 10);
     assert_eq!(cur.max_keep, 30);
-    assert!(cur.sound_enabled);
 }
 
 #[test]
@@ -476,10 +471,9 @@ fn settings_v1_save_persists_editable_fields_and_hidden_untouched() {
     assert!(h.mm().set_auto_backup_draft(false));
     assert!(h.mm().set_interval_text("5"));
     assert!(h.mm().set_max_keep_text("12"));
-    assert!(h.mm().set_sound_draft(false));
     assert_eq!(
         h.m().state.settings_modal.as_ref().unwrap().dirty_fields().len(),
-        4
+        3
     );
 
     let out = h.mm().save_settings();
@@ -490,7 +484,6 @@ fn settings_v1_save_persists_editable_fields_and_hidden_untouched() {
     assert!(!saved.settings.auto_backup_enabled);
     assert_eq!(saved.settings.interval_minutes, 5);
     assert_eq!(saved.settings.max_keep, 12);
-    assert!(!saved.settings.sound_enabled);
     assert!(saved.pruned.is_empty());
     assert!(saved.warnings.is_empty());
     assert_eq!(h.m().state.busy, Busy::Idle);
@@ -507,7 +500,6 @@ fn settings_v1_save_persists_editable_fields_and_hidden_untouched() {
     assert!(!cur.auto_backup_enabled);
     assert_eq!(cur.interval_minutes, 5);
     assert_eq!(cur.max_keep, 12);
-    assert!(!cur.sound_enabled);
     // Hidden fields unchanged.
     assert_eq!(cur.close_behavior, "tray");
     assert_eq!(cur.auto_start, false);
@@ -522,7 +514,6 @@ fn settings_v1_save_persists_editable_fields_and_hidden_untouched() {
     assert_eq!(h.m().state.settings.interval_minutes, 5);
     assert_eq!(h.m().state.settings.max_keep, 12);
     assert!(!h.m().state.settings.auto_backup_enabled);
-    assert!(!h.m().state.settings.sound_enabled);
     assert_eq!(h.m().state.auto_status(), AutoBackupStatus::Disabled);
     assert_eq!(h.m().state.auto_status_text(), "自动备份已关闭");
     assert_eq!(h.m().state.auto_backup_view().text, "自动备份已关闭");
@@ -625,7 +616,7 @@ fn settings_v1_prune_confirm_and_cancel_with_new_fields() {
     assert_eq!(h.m().state.settings.max_keep, 3);
     assert_eq!(h.m().state.settings.interval_minutes, 7);
     let t = h.toast().clone();
-    assert_eq!(t.text, "设置已保存，并清理 2 条旧自动快照");
+    assert_eq!(t.text, "设置已保存，并清理 2 条旧自动存档");
     assert_eq!(t.tone, ToastTone::Success);
     assert_eq!(t.duration_ms, TOAST_DURATION_MS);
     // 2 unstarred auto rows were hard-deleted (never moved to the recycle bin).
@@ -918,7 +909,7 @@ fn readonly_toggle_success_uses_real_attribute_and_ignores_settings_draft() {
     assert!(h.m().state.profile_menu.open);
     assert!(h.mm().open_settings());
     assert!(!h.m().state.profile_menu.open, "settings closes the panel");
-    assert!(h.mm().set_sound_draft(false));
+    assert!(h.mm().set_auto_backup_draft(false));
     let draft_before = h.m().state.settings_modal.as_ref().unwrap().draft.clone();
     assert!(h.m().is_settings_dirty());
 
@@ -953,12 +944,12 @@ fn readonly_toggle_success_uses_real_attribute_and_ignores_settings_draft() {
 
     // The settings draft and persisted settings are untouched; still dirty/open.
     let modal = h.m().state.settings_modal.as_ref().expect("settings still open");
-    assert!(!modal.draft.sound_enabled, "draft preserved");
+    assert!(!modal.draft.auto_backup_enabled, "draft preserved");
     assert_eq!(modal.draft.auto_backup_enabled, draft_before.auto_backup_enabled);
     assert_eq!(modal.draft.interval_minutes, draft_before.interval_minutes);
     assert_eq!(modal.draft.max_keep, draft_before.max_keep);
     assert!(modal.is_dirty());
-    assert!(h.m().state.settings.sound_enabled, "persisted still old value");
+    assert!(h.m().state.settings.auto_backup_enabled, "persisted still old value");
     assert!(h.m().state.is_settings_dirty());
 
     // Cancelling settings does not roll back the read-only attribute.
@@ -1046,11 +1037,11 @@ fn readonly_vault_only_is_disabled_with_exact_copy_and_keeps_draft() {
 
     // An open settings draft is unaffected by the rejected immediate command.
     assert!(h.mm().open_settings());
-    assert!(h.mm().set_sound_draft(false));
+    assert!(h.mm().set_auto_backup_draft(false));
     assert!(!h.m().state.profile_menu.open, "settings closes the panel");
     assert!(h.mm().toggle_readonly().is_none());
     let modal = h.m().state.settings_modal.as_ref().expect("settings still open");
-    assert!(!modal.draft.sound_enabled);
+    assert!(!modal.draft.auto_backup_enabled);
     assert_eq!(
         h.m().state.profile_menu.readonly_error.as_deref(),
         Some("原文件丢失，重建后可设置")

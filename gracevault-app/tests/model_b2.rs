@@ -375,7 +375,7 @@ fn open_without_profiles_is_empty_and_save_is_rejected() {
     assert_eq!(h.m().state.output.selected_id, None);
     assert!(matches!(h.m().state.inspector, Inspector::Detail));
     assert_eq!(h.m().state.busy, Busy::Idle);
-    assert!(h.m().state.settings.sound_enabled);
+    assert!(h.m().state.settings.auto_backup_enabled);
     assert!(h.m().state.settings_modal.is_none());
     assert!(h.m().state.migration_notice.is_none());
     assert!(h.m().state.startup_warnings.is_empty());
@@ -418,8 +418,8 @@ fn open_without_profiles_is_empty_and_save_is_rejected() {
     // Settings still opens with defaults and no profile.
     assert!(h.mm().open_settings());
     let modal = h.m().state.settings_modal.as_ref().expect("settings modal");
-    assert!(modal.draft.sound_enabled);
-    assert!(modal.initial_sound);
+    assert!(modal.draft.auto_backup_enabled);
+    assert!(modal.initial_auto_backup);
     assert!(!modal.is_dirty());
     assert_eq!(modal.preview.as_ref().map(|p| p.total_prune), Some(0));
     assert!(h.mm().close_settings());
@@ -1150,7 +1150,7 @@ fn note_edit_on_restore_point_and_deleted_rows() {
     assert!(!h.mm().begin_note_edit(deleted));
     assert_eq!(h.m().state.note_editing, None);
     assert_eq!(h.toast().tone, ToastTone::Error);
-    assert!(h.toast().text.contains("已删除的快照不能改备注"), "toast: {}", h.toast().text);
+    assert!(h.toast().text.contains("已删除的存档不能改备注"), "toast: {}", h.toast().text);
 
     // A stale edit: the row is deleted behind the model's back. The service
     // rejects it; the editor stays open with the service message as note_error.
@@ -1977,7 +1977,7 @@ fn delete_moves_to_recycle_selects_next_and_undo_restores_view() {
 
     // Toast + undo binding.
     let t = h.toast().clone();
-    assert_eq!(t.text, "已删除快照");
+    assert_eq!(t.text, "已删除存档");
     assert_eq!(t.action, Some(ToastAction::UndoDelete(s3)));
     assert_eq!(t.action.unwrap().label(), "撤销");
     assert_eq!(t.duration_ms, TOAST_ACTION_DURATION_MS);
@@ -2026,7 +2026,7 @@ fn delete_last_item_selects_previous_page_last_and_undo_returns_to_page() {
     assert_eq!(h.m().state.output.items.len(), 6);
     assert_eq!(h.m().state.output.selected_id, Some(ids[1]), "last row of previous page");
     assert_eq!(h.visible_ids(), vec![ids[6], ids[5], ids[4], ids[3], ids[2], ids[1]]);
-    assert_eq!(h.toast().text, "已删除快照");
+    assert_eq!(h.toast().text, "已删除存档");
     assert_eq!(h.m().toast_action(), Some(ToastAction::UndoDelete(ids[0])));
 
     // Undo: the pre-delete view (page 1, selected ids[0]) is restored.
@@ -2141,7 +2141,7 @@ fn undo_delete_converted_when_a_new_rp_occupies_the_slot() {
     assert_eq!(h.m().state.undo_delete, None);
     // Toast: converted wording + 查看 action.
     let t = h.toast().clone();
-    assert_eq!(t.text, "已恢复为普通快照（已有新的还原点）");
+    assert_eq!(t.text, "已恢复为普通存档（已有新的还原点）");
     assert_eq!(t.action, Some(ToastAction::ViewSaved(rp1)));
     assert_eq!(t.duration_ms, TOAST_ACTION_DURATION_MS);
     assert_eq!(t.tone, ToastTone::Success);
@@ -2206,7 +2206,7 @@ fn rescue_normal_keeps_recycle_selects_next_and_view_saved_action() {
     assert_eq!(h.m().state.undo_delete, None);
     // Toast + 查看.
     let t = h.toast().clone();
-    assert_eq!(t.text, "已恢复到「全部快照」");
+    assert_eq!(t.text, "已恢复到「全部存档」");
     assert_eq!(t.action, Some(ToastAction::ViewSaved(s3)));
     assert_eq!(t.duration_ms, TOAST_ACTION_DURATION_MS);
     assert_eq!(t.tone, ToastTone::Success);
@@ -2223,7 +2223,7 @@ fn rescue_normal_keeps_recycle_selects_next_and_view_saved_action() {
     // A non-deleted row cannot be rescued.
     assert!(!h.mm().rescue_snapshot(s3));
     assert_eq!(h.toast().tone, ToastTone::Error);
-    assert!(h.toast().text.contains("只能恢复回收站中的快照"));
+    assert!(h.toast().text.contains("只能恢复回收站中的存档"));
     assert!(h.m().record(s3).is_some());
     let _ = s1;
 }
@@ -2262,7 +2262,7 @@ fn rescue_old_restore_point_converts_to_manual_and_is_viewable() {
     assert!(data.deleted.is_empty());
     assert!(data.active.iter().any(|r| r.id == rp1));
     let t = h.toast().clone();
-    assert_eq!(t.text, "已恢复到「全部快照」");
+    assert_eq!(t.text, "已恢复到「全部存档」");
     assert_eq!(t.action, Some(ToastAction::ViewSaved(rp1)));
     assert_eq!(t.duration_ms, TOAST_ACTION_DURATION_MS);
 
@@ -2383,7 +2383,7 @@ fn purge_confirm_modal_cancel_and_success() {
     assert!(!h.mm().open_purge_confirm(s1));
     assert!(h.m().state.purge_confirm.is_none());
     assert_eq!(h.toast().tone, ToastTone::Error);
-    assert!(h.toast().text.contains("只能彻底删除回收站中的快照"));
+    assert!(h.toast().text.contains("只能彻底删除回收站中的存档"));
 
     // Confirm -> job -> service -> finish.
     assert!(h.mm().open_purge_confirm(s3));
@@ -2408,7 +2408,7 @@ fn purge_confirm_modal_cancel_and_success() {
     assert!(h.m().record(s3).is_none());
     assert!(h.m().service().get_snapshot(s3).is_err());
     let t = h.toast().clone();
-    assert_eq!(t.text, "已彻底删除快照");
+    assert_eq!(t.text, "已彻底删除存档");
     assert_eq!(t.action, None, "permanent delete has no undo");
     assert_eq!(t.duration_ms, TOAST_DURATION_MS);
     assert_eq!(t.tone, ToastTone::Success);
@@ -2484,8 +2484,8 @@ fn settings_open_dirty_discard_and_cancel() {
     assert!(h.mm().open_settings());
     {
         let modal = h.m().state.settings_modal.as_ref().expect("modal");
-        assert!(modal.draft.sound_enabled);
-        assert!(modal.initial_sound);
+        assert!(modal.draft.auto_backup_enabled);
+        assert!(modal.initial_auto_backup);
         assert!(!modal.is_dirty());
         assert!(modal.errors.is_empty());
         assert!(modal.preview.is_some());
@@ -2501,7 +2501,7 @@ fn settings_open_dirty_discard_and_cancel() {
 
     // Dirty -> close asks for confirmation and keeps the modal open.
     assert!(h.mm().open_settings());
-    assert!(h.mm().set_sound_draft(false));
+    assert!(h.mm().set_auto_backup_draft(false));
     assert!(h.m().is_settings_dirty());
     assert!(h.m().state.settings_modal.as_ref().unwrap().is_dirty());
     assert!(!h.mm().close_settings());
@@ -2509,7 +2509,7 @@ fn settings_open_dirty_discard_and_cancel() {
         let modal = h.m().state.settings_modal.as_ref().expect("still open");
         assert!(modal.confirm_discard);
         assert!(modal.is_dirty());
-        assert_eq!(modal.draft.sound_enabled, false);
+        assert_eq!(modal.draft.auto_backup_enabled, false);
     }
     // "留在设置" cancels the discard prompt.
     assert!(h.mm().cancel_discard_settings());
@@ -2519,20 +2519,20 @@ fn settings_open_dirty_discard_and_cancel() {
     // Explicit confirm discards the draft and closes; nothing was saved.
     assert!(h.mm().force_close_settings());
     assert!(h.m().state.settings_modal.is_none());
-    assert!(h.m().state.settings.sound_enabled);
-    assert!(h.m().service().settings().unwrap().sound_enabled);
+    assert!(h.m().state.settings.auto_backup_enabled);
+    assert!(h.m().service().settings().unwrap().auto_backup_enabled);
     assert_eq!(h.m().state.busy, Busy::Idle);
 
     // Toggling back to the initial value clears dirty -> close without prompt.
     assert!(h.mm().open_settings());
-    assert!(h.mm().set_sound_draft(false));
-    assert!(h.mm().set_sound_draft(true));
+    assert!(h.mm().set_auto_backup_draft(false));
+    assert!(h.mm().set_auto_backup_draft(true));
     assert!(!h.m().is_settings_dirty());
     assert!(h.mm().close_settings());
     assert!(h.m().state.settings_modal.is_none());
 
     // No modal: all settings actions are harmless.
-    assert!(!h.mm().set_sound_draft(false));
+    assert!(!h.mm().set_auto_backup_draft(false));
     assert!(!h.mm().close_settings());
     assert!(!h.mm().force_close_settings());
     assert!(!h.mm().cancel_settings_prune());
@@ -2542,22 +2542,22 @@ fn settings_open_dirty_discard_and_cancel() {
 }
 
 #[test]
-fn settings_save_sound_updates_settings_and_toast() {
+fn settings_save_updates_settings_and_toast() {
     let mut h = Harness::with_profile("settings-save");
     assert!(h.mm().open_settings());
-    assert!(h.mm().set_sound_draft(false));
+    assert!(h.mm().set_auto_backup_draft(false));
     let out = h.mm().save_settings();
     let saved = match out {
         SettingsSaveOutcome::Saved(o) => o,
         other => panic!("expected Saved, got {other:?}"),
     };
-    assert!(!saved.settings.sound_enabled);
+    assert!(!saved.settings.auto_backup_enabled);
     assert!(saved.pruned.is_empty());
     assert!(saved.warnings.is_empty());
     assert_eq!(h.m().state.busy, Busy::Idle);
     assert!(h.m().state.settings_modal.is_none());
-    assert!(!h.m().state.settings.sound_enabled);
-    assert!(!h.m().service().settings().unwrap().sound_enabled);
+    assert!(!h.m().state.settings.auto_backup_enabled);
+    assert!(!h.m().service().settings().unwrap().auto_backup_enabled);
     assert_eq!(h.m().state.last_error, None);
     let t = h.toast().clone();
     assert_eq!(t.text, "设置已保存");
@@ -2566,21 +2566,21 @@ fn settings_save_sound_updates_settings_and_toast() {
     assert_eq!(t.tone, ToastTone::Success);
     assert!(h.m().state.banner.is_none(), "no warnings -> no banner");
 
-    // Reopen reads the persisted value: clean draft with initial_sound=false.
+    // Reopen reads the persisted value: clean draft with initial_auto_backup=false.
     assert!(h.mm().open_settings());
     {
         let modal = h.m().state.settings_modal.as_ref().unwrap();
-        assert!(!modal.draft.sound_enabled);
-        assert!(!modal.initial_sound);
+        assert!(!modal.draft.auto_backup_enabled);
+        assert!(!modal.initial_auto_backup);
         assert!(!modal.is_dirty());
     }
     assert!(h.mm().force_close_settings());
 
     // Persisted across a model reopen.
     h.reopen();
-    assert!(!h.m().state.settings.sound_enabled);
-    assert!(!h.m().service().settings().unwrap().sound_enabled);
-    // Only the sound field changes: everything else stays as before.
+    assert!(!h.m().state.settings.auto_backup_enabled);
+    assert!(!h.m().service().settings().unwrap().auto_backup_enabled);
+    // Only the edited field changes: everything else stays as before.
     let cur = h.m().service().settings().unwrap();
     assert_eq!(cur.max_keep, 30);
     assert_eq!(cur.interval_minutes, 10);
@@ -2616,7 +2616,7 @@ fn settings_prune_confirm_flow_and_toast() {
         h.m().state.settings_modal.as_ref().unwrap().preview.as_ref().map(|p| p.total_prune),
         Some(2)
     );
-    assert!(h.mm().set_sound_draft(false));
+    assert!(h.mm().set_auto_backup_draft(false));
 
     // First save: needs confirmation, nothing saved.
     let out = h.mm().save_settings();
@@ -2631,13 +2631,13 @@ fn settings_prune_confirm_flow_and_toast() {
         assert!(modal.confirm_prune.is_some());
         assert_eq!(modal.confirm_prune.as_ref().unwrap().total_prune, 2);
         assert!(modal.is_dirty());
-        assert_eq!(modal.draft.sound_enabled, false);
+        assert_eq!(modal.draft.auto_backup_enabled, false);
         assert_eq!(h.m().state.busy, Busy::Idle);
         assert_eq!(h.m().state.toast, None, "nothing saved -> no toast");
-        assert_eq!(h.m().state.settings.sound_enabled, true);
+        assert_eq!(h.m().state.settings.auto_backup_enabled, true);
         assert_eq!(h.m().state.settings.max_keep, 3, "open_settings synced current settings");
     }
-    assert!(h.m().service().settings().unwrap().sound_enabled);
+    assert!(h.m().service().settings().unwrap().auto_backup_enabled);
     assert_eq!(h.active_ids().len(), 5, "nothing pruned before confirmation");
     assert!(h.deleted_ids().is_empty());
 
@@ -2664,13 +2664,13 @@ fn settings_prune_confirm_flow_and_toast() {
     assert!(saved.warnings.is_empty());
     assert_eq!(h.m().state.busy, Busy::Idle);
     assert!(h.m().state.settings_modal.is_none());
-    assert!(!h.m().state.settings.sound_enabled);
+    assert!(!h.m().state.settings.auto_backup_enabled);
     assert_eq!(h.m().state.settings.max_keep, 3);
     let cur = h.m().service().settings().unwrap();
-    assert!(!cur.sound_enabled);
+    assert!(!cur.auto_backup_enabled);
     assert_eq!(cur.max_keep, 3);
     let t = h.toast().clone();
-    assert_eq!(t.text, "设置已保存，并清理 2 条旧自动快照");
+    assert_eq!(t.text, "设置已保存，并清理 2 条旧自动存档");
     assert_eq!(t.action, None);
     assert_eq!(t.duration_ms, TOAST_DURATION_MS);
     assert_eq!(t.tone, ToastTone::Success);
@@ -2695,9 +2695,7 @@ fn settings_prune_confirm_flow_and_toast() {
 fn settings_invalid_draft_keeps_modal_and_errors() {
     let mut h = Harness::with_profile("settings-invalid");
     assert!(h.mm().open_settings());
-    assert!(h.mm().set_sound_draft(false));
-    // Simulate a bad field in the draft (B2 UI only edits sound; this proves
-    // the service validation/error path keeps the modal and draft intact).
+    assert!(h.mm().set_auto_backup_draft(false));
     h.mm()
         .state
         .settings_modal
@@ -2718,11 +2716,11 @@ fn settings_invalid_draft_keeps_modal_and_errors() {
     assert!(!modal.busy);
     assert!(!modal.errors.is_empty());
     assert!(modal.errors.iter().any(|e| e.contains("最多保留")), "errors: {:?}", modal.errors);
-    assert_eq!(modal.draft.sound_enabled, false, "draft preserved");
+    assert_eq!(modal.draft.auto_backup_enabled, false, "draft preserved");
     assert_eq!(modal.draft.max_keep, 0);
     assert!(modal.confirm_prune.is_none());
     assert_eq!(h.m().state.settings.max_keep, 30, "current settings unchanged");
-    assert_eq!(h.m().state.settings.sound_enabled, true);
+    assert_eq!(h.m().state.settings.auto_backup_enabled, true);
     assert_eq!(h.m().service().settings().unwrap().max_keep, 30);
     assert_eq!(h.m().state.toast, None, "modal shows the inline error; no toast");
     assert_eq!(h.m().state.last_error.as_deref(), Some(err.message.as_str()));
@@ -2738,7 +2736,7 @@ fn settings_invalid_draft_keeps_modal_and_errors() {
     let out = h.mm().save_settings();
     assert!(matches!(out, SettingsSaveOutcome::Saved(_)));
     assert!(h.m().state.settings_modal.is_none());
-    assert!(!h.m().state.settings.sound_enabled);
+    assert!(!h.m().state.settings.auto_backup_enabled);
     assert_eq!(h.m().state.settings.max_keep, 30);
     assert_eq!(h.toast().text, "设置已保存");
 }
@@ -2978,7 +2976,7 @@ fn reload_failure_sets_banner_and_empty_state_without_panic() {
     assert!(matches!(h.m().state.inspector, Inspector::Detail));
     let banner = h.m().state.banner.clone().expect("reload error banner");
     assert_eq!(banner.tone, BannerTone::Error);
-    assert_eq!(banner.title, "无法读取快照列表");
+    assert_eq!(banner.title, "无法读取存档列表");
     assert!(banner.message.contains("不存在"), "banner: {}", banner.message);
     assert!(h.m().state.last_error.is_some());
     // No panic; dismissing the banner works.

@@ -555,7 +555,7 @@ fn b7_context_menu_items_matrix_active_restore_point_and_deleted() {
         vec![
             ContextMenuItem {
                 action: ContextMenuAction::Restore,
-                label: "还原此快照",
+                label: "还原此存档",
                 enabled: true,
                 danger: false,
                 separator_before: false,
@@ -576,7 +576,7 @@ fn b7_context_menu_items_matrix_active_restore_point_and_deleted() {
             },
             ContextMenuItem {
                 action: ContextMenuAction::InspectJournal,
-                label: "查看角色与卷宗",
+                label: "查看角色详情",
                 enabled: true,
                 danger: false,
                 separator_before: false,
@@ -627,7 +627,7 @@ fn b7_context_menu_items_matrix_active_restore_point_and_deleted() {
             },
             ContextMenuItem {
                 action: ContextMenuAction::InspectJournal,
-                label: "查看角色与卷宗",
+                label: "查看角色详情",
                 enabled: true,
                 danger: false,
                 separator_before: false,
@@ -649,7 +649,7 @@ fn b7_context_menu_items_matrix_active_restore_point_and_deleted() {
         vec![
             ContextMenuItem {
                 action: ContextMenuAction::Rescue,
-                label: "救回快照",
+                label: "恢复存档",
                 enabled: true,
                 danger: false,
                 separator_before: false,
@@ -663,7 +663,7 @@ fn b7_context_menu_items_matrix_active_restore_point_and_deleted() {
             },
             ContextMenuItem {
                 action: ContextMenuAction::InspectJournal,
-                label: "查看角色与卷宗",
+                label: "查看角色详情",
                 enabled: true,
                 danger: false,
                 separator_before: false,
@@ -967,12 +967,12 @@ fn b7_begin_and_finish_manual_cleanup_write_protocol_locks_and_reloads() {
     assert!(h.mm().open_settings());
     let job0 = h.mm().begin_manual_cleanup().expect("cleanup job 0");
     assert_eq!(h.m().state.busy, Busy::CleaningExpired);
-    assert_eq!(Busy::CleaningExpired.label(), "正在清理过期快照…");
+    assert_eq!(Busy::CleaningExpired.label(), "正在清理过期存档…");
     assert!(h.m().is_busy());
     assert!(h.m().state.settings_modal.as_ref().unwrap().busy);
     // Duplicate cleanup, settings edit, settings close, and save are all refused while busy.
     assert!(h.mm().begin_manual_cleanup().is_none());
-    assert!(!h.mm().set_sound_draft(false));
+    assert!(!h.mm().set_auto_backup_draft(false));
     assert!(!h.mm().close_settings());
     assert!(!h.mm().force_close_settings());
     assert!(matches!(
@@ -990,7 +990,7 @@ fn b7_begin_and_finish_manual_cleanup_write_protocol_locks_and_reloads() {
     assert_eq!(h.m().state.busy, Busy::Idle);
     assert!(!h.m().state.settings_modal.as_ref().unwrap().busy);
     let toast = h.m().state.toast.as_ref().expect("info toast");
-    assert_eq!(toast.text, "回收站中没有已过期的快照");
+    assert_eq!(toast.text, "回收站中没有已过期的存档");
     assert_eq!(toast.tone, ToastTone::Info);
     assert_eq!(h.m().state.view_inputs.deleted.len(), 2);
 
@@ -1004,7 +1004,7 @@ fn b7_begin_and_finish_manual_cleanup_write_protocol_locks_and_reloads() {
     assert_eq!(h.m().state.busy, Busy::Idle);
     assert!(!h.m().state.settings_modal.as_ref().unwrap().busy);
     let toast = h.m().state.toast.as_ref().expect("success toast");
-    assert_eq!(toast.text, "已清理 2 项超过 30 天的回收站快照");
+    assert_eq!(toast.text, "已清理 2 项超过 30 天的回收站存档");
     assert_eq!(toast.tone, ToastTone::Success);
     assert_eq!(h.m().state.view_inputs.deleted.len(), 0);
     assert_eq!(h.m().state.output.counts.sidebar.recycle, 0);

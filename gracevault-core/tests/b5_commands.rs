@@ -951,3 +951,99 @@ fn launch_target_empty_uses_detection_and_reports_when_none() {
         ),
     }
 }
+
+#[test]
+fn per_profile_launch_paths_isolate_mod_and_vanilla_and_persist() {
+    let mut sb = Sandbox::new("per-profile-launch");
+    let vanilla = ProfileKey::new(SID, "ER0000.sl2");
+    let coop = ProfileKey::new(SID, "ER0000.co2");
+    let coop_upper = ProfileKey::new(SID, "ER0000.CO2");
+
+    // Vanilla falls back to global game_launch_path (empty -> auto-detect).
+    let initial = sb.svc().settings().unwrap();
+    assert_eq!(
+        initial
+            .resolved_configured_launch_path(Some((&vanilla.steam_id, &vanilla.filename)))
+            .unwrap(),
+        ""
+    );
+    // Mod save (.co2) without binding must NEVER fall back to vanilla.
+    let err = initial
+        .resolved_configured_launch_path(Some((&coop.steam_id, &coop.filename)))
+        .unwrap_err();
+    assert!(err.contains("Mod 存档"), "unexpected error: {err}");
+
+    // Bind separate launchers with quotes/whitespace normalization.
+    let saved = sb
+        .svc()
+        .set_profile_launch_path(&coop, "  \"D:\\Coop\\ersc_launcher.exe\"  ")
+        .unwrap();
+    assert_eq!(
+        saved.launch_path_for_profile(&coop_upper.steam_id, &coop_upper.filename),
+        Some(r"D:\Coop\ersc_launcher.exe")
+    );
+    assert_eq!(
+        saved
+            .resolved_configured_launch_path(Some((&coop_upper.steam_id, &coop_upper.filename)))
+            .unwrap(),
+        r"D:\Coop\ersc_launcher.exe"
+    );
+    assert_eq!(
+        saved
+            .resolved_configured_launch_path(Some((&vanilla.steam_id, &vanilla.filename)))
+            .unwrap(),
+        ""
+    );
+
+    // Bind vanilla explicitly, verify independence and persistence across reopen.
+    let saved = sb
+        .svc()
+        .set_profile_launch_path(&vanilla, r"C:\Steam\EldenRing\Game\start_protected_game.exe")
+        .unwrap();
+    assert_eq!(
+        saved.display_launch_path_for_profile(&vanilla.steam_id, &vanilla.filename),
+        Some(r"C:\Steam\EldenRing\Game\start_protected_game.exe")
+    );
+    assert_eq!(
+        saved.display_launch_path_for_profile(&coop.steam_id, &coop.filename),
+        Some(r"D:\Coop\ersc_launcher.exe")
+    );
+
+    // Reopen service from disk.
+    sb.svc.take();
+    let reopened = AppService::open_with_clock(
+        ServiceConfig::sandbox(&sb.vault_dir, &sb.save_root),
+        Arc::new(sb.clock.clone()),
+    )
+    .expect("reopen service");
+    let persisted = reopened.settings().unwrap();
+    assert_eq!(
+        persisted
+            .resolved_configured_launch_path(Some((&vanilla.steam_id, &vanilla.filename)))
+            .unwrap(),
+        r"C:\Steam\EldenRing\Game\start_protected_game.exe"
+    );
+    assert_eq!(
+        persisted
+            .resolved_configured_launch_path(Some((&coop.steam_id, &coop.filename)))
+            .unwrap(),
+        r"D:\Coop\ersc_launcher.exe"
+    );
+
+    // Clearing vanilla also clears legacy global path; Mod stays bound.
+    let mut legacy = persisted.clone();
+    legacy.game_launch_path = r"C:\Old\eldenring.exe".to_string();
+    reopened.apply_settings(&legacy, false).unwrap();
+    let cleared_vanilla = reopened.set_profile_launch_path(&vanilla, "   ").unwrap();
+    assert_eq!(cleared_vanilla.game_launch_path, "");
+    assert_eq!(
+        cleared_vanilla.launch_path_for_profile(&coop.steam_id, &coop.filename),
+        Some(r"D:\Coop\ersc_launcher.exe")
+    );
+
+    // Clearing .co2 returns it to unbound Mod error state.
+    let cleared_coop = reopened.set_profile_launch_path(&coop, "").unwrap();
+    assert!(cleared_coop
+        .resolved_configured_launch_path(Some((&coop.steam_id, &coop.filename)))
+        .is_err());
+}

@@ -16,7 +16,9 @@
 use crate::app::GraceApp;
 use crate::ui::widgets::{self, ButtonVariant};
 use chrono::{Datelike, Local, TimeZone, Weekday};
-use gracevault_app::theme::{FONT_NUM, FONT_UI, Palette};
+use gracevault_app::theme::{
+    FONT_NUM, FONT_UI, Palette, TEXT_BASE, TEXT_SM, TEXT_XS, tabular_features,
+};
 use gracevault_app::model::{
     EmptyReason, ItemSection, TypeFilter, ViewItem, ViewKind, ViewSnapshot, category_label,
 };
@@ -47,13 +49,8 @@ fn inset_focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
 
 fn thumb_shadows(p: &Palette) -> Vec<BoxShadow> {
     vec![
-        BoxShadow::new(
-            px(0.),
-            px(1.),
-            hsla(0., 0., 0., if p.dark { 0.30 } else { 0.08 }),
-        )
-        .blur_radius(px(2.)),
-        BoxShadow::new(px(0.), px(0.), hsla(0., 0., 0., 0.04)).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(1.), p.shadow_thumb.into()).blur_radius(px(2.)),
+        BoxShadow::new(px(0.), px(0.), p.shadow_hairline.into()).spread_radius(px(1.)),
     ]
 }
 
@@ -212,7 +209,7 @@ pub fn render_filter(
                 .rounded(px(6.))
                 .text_color(if selected { p.text } else { p.text3 })
                 .font_family(FONT_UI)
-                .text_size(px(11.5))
+                .text_size(px(TEXT_SM))
                 .font_weight(if selected {
                     FontWeight::SEMIBOLD
                 } else {
@@ -230,7 +227,7 @@ pub fn render_filter(
                 }))
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(TEXT_SM))
                         .font_family(FONT_UI)
                         .font_weight(if selected {
                             FontWeight::SEMIBOLD
@@ -244,7 +241,8 @@ pub fn render_filter(
                 .child(
                     div()
                         .font_family(FONT_NUM)
-                        .text_size(px(10.))
+                        .font_features(tabular_features())
+                        .text_size(px(TEXT_XS))
                         .font_weight(FontWeight::MEDIUM)
                         .line_height(relative(1.0))
                         .text_color(if selected { p.text2 } else { p.text3 })
@@ -316,7 +314,7 @@ fn group_head(scope: &'static str, item: &ViewItem, compact_h: bool, p: &Palette
         .pt(px(if compact_h { 5. } else { 7. }))
         .pb(px(if compact_h { 1. } else { 2. }))
         .px(px(8.))
-        .text_size(px(11.))
+        .text_size(px(TEXT_XS))
         .font_family(FONT_UI)
         .font_weight(FontWeight::SEMIBOLD)
         .line_height(relative(1.4))
@@ -375,7 +373,7 @@ fn render_main(
     div()
         .id("snapshot-list")
         .role(Role::ListBox)
-        .aria_label("快照列表")
+        .aria_label("存档列表")
         .flex()
         .flex_col()
         .w_full()
@@ -451,9 +449,9 @@ fn render_recycle(
         .recycle
         .saturating_sub(usize::from(output.has_restore_point));
     let deleted_empty_text = if deleted_total > 0 && output.has_query() {
-        "已删除的快照未匹配当前搜索"
+        "已删除的存档未匹配当前搜索"
     } else {
-        "暂无已删除的快照"
+        "暂无已删除的存档"
     };
 
     // --- restore point section -----------------------------------------
@@ -545,11 +543,11 @@ fn section_head(
                 .child(widgets::icon_el(
                     icon,
                     13.,
-                    if restore { p.gold } else { p.text3 },
+                    if restore { p.warn } else { p.text3 },
                 ))
                 .child(
                     div()
-                        .text_size(px(if compact_h { 11.5 } else { 12. }))
+                        .text_size(px(TEXT_SM))
                         .font_family(FONT_UI)
                         .font_weight(FontWeight::SEMIBOLD)
                         .line_height(relative(1.4))
@@ -562,9 +560,9 @@ fn section_head(
             div()
                 .flex_shrink_0()
                 .whitespace_nowrap()
-                .text_size(px(if compact_h { 10. } else { 10.5 }))
+                .text_size(px(TEXT_XS))
                 .font_family(FONT_UI)
-                .font_weight(FontWeight(450.))
+                .font_weight(FontWeight::NORMAL)
                 .line_height(relative(1.4))
                 .text_color(p.text3)
                 .child(hint),
@@ -577,7 +575,7 @@ fn section_empty(text: &'static str, compact_h: bool, p: &Palette) -> Div {
         .pt(px(if compact_h { 5. } else { 7. }))
         .pb(px(if compact_h { 8. } else { 11. }))
         .px(px(10.))
-        .text_size(px(if compact_h { 11. } else { 11.5 }))
+        .text_size(px(TEXT_SM))
         .font_family(FONT_UI)
         .line_height(relative(1.5))
         .text_color(p.text3)
@@ -633,9 +631,7 @@ fn row_item(
         .rounded(px(10.))
         .when(selected, move |d| {
             d.bg(p.selected).shadow(vec![
-                BoxShadow::new(px(0.), px(0.), p.selected_border.into())
-                    .spread_radius(px(1.))
-                    .inset(),
+                BoxShadow::new(px(2.5), px(0.), p.accent.into()).inset(),
             ])
         })
         .when(!selected, move |d| d.hover(move |s| s.bg(p.hover)))
@@ -657,7 +653,8 @@ fn row_item(
             .flex_shrink_0()
             .w(px(if compact_h { 40. } else { 42. }))
             .font_family(FONT_NUM)
-            .text_size(px(if compact_h { 12. } else { 12.5 }))
+            .font_features(tabular_features())
+            .text_size(px(TEXT_SM))
             .font_weight(if selected {
                 FontWeight(650.)
             } else {
@@ -709,7 +706,7 @@ fn row_item(
             .rounded(px(4.))
             .bg(p.node_bg)
             .border(px(1.5))
-            .border_color(if is_restore_point { p.gold } else { p.line_strong })
+            .border_color(if is_restore_point { p.warn } else { p.line_strong })
     };
     row = row.child(rail.child(node));
 
@@ -721,8 +718,8 @@ fn row_item(
         .overflow_hidden()
         .whitespace_nowrap()
         .font_family(FONT_UI)
-        .text_size(px(if compact_h { 11. } else { 11.5 }))
-        .font_weight(FontWeight(450.))
+        .text_size(px(TEXT_SM))
+        .font_weight(FontWeight::NORMAL)
         .line_height(relative(1.45))
         .text_color(p.text2);
     let parts = meta_parts(snapshot);
@@ -760,7 +757,7 @@ fn row_item(
                 div()
                     .truncate()
                     .font_family(FONT_UI)
-                    .text_size(px(if compact_h { 12.5 } else { 13. }))
+                    .text_size(px(TEXT_BASE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .line_height(relative(1.45))
                     .text_color(title_color)
@@ -772,9 +769,9 @@ fn row_item(
     // Column 4: star button (active snapshots only) or an empty 28 px slot.
     if can_star {
         let star_label = if starred {
-            format!("取消收藏快照 #{id}")
+            format!("取消收藏存档 #{id}")
         } else {
-            format!("收藏快照 #{id}")
+            format!("收藏存档 #{id}")
         };
         let star_hint = if starred { "取消收藏" } else { "收藏" };
         let star_color = if starred { p.gold } else { p.text3 };
@@ -879,7 +876,7 @@ fn render_empty(
                     (
                         IconName::Search,
                         "没有匹配的时刻",
-                        "换一个关键词，或切回全部快照。".to_string(),
+                        "换一个关键词，或切回全部存档。".to_string(),
                         Some(("清除筛选", false, EmptyAction::Reset)),
                     )
                 }
@@ -887,20 +884,20 @@ fn render_empty(
             EmptyReason::NoFilterMatches => (
                 IconName::Search,
                 "这个类型下没有时刻",
-                "换一个类型，或切回全部快照。".to_string(),
+                "换一个类型，或切回全部存档。".to_string(),
                 Some(("清除筛选", false, EmptyAction::Reset)),
             ),
             EmptyReason::EmptyStarred => (
                 IconName::Star,
                 "还没有收藏",
-                "点快照右侧的星标，把重要时刻固定在这里。".to_string(),
-                Some(("查看全部快照", false, EmptyAction::Reset)),
+                "点存档右侧的星标，把重要时刻固定在这里。".to_string(),
+                Some(("查看全部存档", false, EmptyAction::Reset)),
             ),
             EmptyReason::EmptyRecycle => (
                 IconName::Trash,
                 "回收站是空的",
-                "删除的快照与还原前的自动保护会出现在这里，保留 30 天。".to_string(),
-                Some(("查看全部快照", false, EmptyAction::Reset)),
+                "删除的存档与还原前的自动保护会出现在这里，保留 30 天。".to_string(),
+                Some(("查看全部存档", false, EmptyAction::Reset)),
             ),
             EmptyReason::NoData => {
                 if !has_profile {
@@ -913,7 +910,7 @@ fn render_empty(
                 } else if on_disk {
                     (
                         IconName::Layers,
-                        "还没有快照",
+                        "还没有存档",
                         gracevault_app::model::empty_no_snapshots_body(
                             app.model.state.settings.auto_backup_enabled,
                         )
@@ -923,7 +920,7 @@ fn render_empty(
                 } else {
                     (
                         IconName::Layers,
-                        "还没有快照",
+                        "还没有存档",
                         "原存档文件不存在，无法保存当前存档。".to_string(),
                         if recycle_count > 0 {
                             Some(("打开回收站", false, EmptyAction::ViewRecycle))
@@ -1100,7 +1097,8 @@ fn pager_num(
         .px(px(5.))
         .rounded(px(7.))
         .font_family(FONT_NUM)
-        .text_size(px(11.5))
+        .font_features(tabular_features())
+        .text_size(px(TEXT_SM))
         .font_weight(if active {
             FontWeight(650.)
         } else {
@@ -1159,8 +1157,8 @@ pub fn render_footer(
                 .flex_shrink_0()
                 .whitespace_nowrap()
                 .font_family(FONT_UI)
-                .text_size(px(11.))
-                .font_weight(FontWeight(450.))
+                .text_size(px(TEXT_XS))
+                .font_weight(FontWeight::NORMAL)
                 .line_height(relative(1.5))
                 .text_color(p.text3)
                 .child(left_text),
@@ -1206,7 +1204,7 @@ pub fn render_footer(
                         .w(px(14.))
                         .h(px(26.))
                         .font_family(FONT_UI)
-                        .text_size(px(11.5))
+                        .text_size(px(TEXT_SM))
                         .text_color(p.text3)
                         .child("…"),
                 ),

@@ -279,7 +279,7 @@ pub fn acquire_or_wake_named(tx: &DesktopEventSender, names: &InstanceNames) -> 
         let tx_clone = tx.clone();
         let names_for_thread = names.clone();
         let spawn = std::thread::Builder::new()
-            .name("gracevault-instance-waiter".to_string())
+            .name("er-save-instance-waiter".to_string())
             .spawn(move || {
                 let wake = wake_addr as HANDLE;
                 let stop = stop_addr as HANDLE;
@@ -545,8 +545,8 @@ mod tests {
     #[test]
     fn names_are_injectable_and_never_production() {
         let names = test_names("names");
-        assert!(names.mutex.starts_with(r"Local\GraceVault.Test."));
-        assert!(names.wake_event.starts_with(r"Local\GraceVault.Test."));
+        assert!(names.mutex.starts_with(r"Local\ER-Save.Test."));
+        assert!(names.wake_event.starts_with(r"Local\ER-Save.Test."));
         assert!(names.mutex.ends_with(".SingleInstance.v1"));
         assert!(names.wake_event.ends_with(".SecondLaunch.v1"));
         // Production defaults are still exposed for main.rs.

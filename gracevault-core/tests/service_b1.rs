@@ -4263,7 +4263,6 @@ fn settings_validate_boundaries_and_defaults() {
     assert_eq!(s.hotkey_restore, "F9");
     assert_eq!(s.hotkey_toggle_window, "Alt+E");
     assert!(s.auto_backup_enabled);
-    assert!(s.sound_enabled);
     assert!(!s.auto_start);
     assert_eq!(s.game_launch_path, "");
     assert!(sb.svc().validate_settings(&s).is_empty());
@@ -4286,7 +4285,6 @@ fn settings_validate_boundaries_and_defaults() {
     ok.interval_minutes = 180;
     ok.max_keep = 500;
     ok.close_behavior = "exit".into();
-    ok.sound_enabled = false;
     ok.game_launch_path = r"C:\Games\Elden Ring\Game\eldenring.exe".into();
     assert!(
         sb.svc().validate_settings(&ok).is_empty(),
@@ -4388,9 +4386,8 @@ fn settings_validate_boundaries_and_defaults() {
         "errs: {errs:?}"
     );
 
-    // sound_enabled / game_launch_path are unrestricted for validation.
+    // game_launch_path is unrestricted for validation.
     let mut ok = AppSettings::default();
-    ok.sound_enabled = false;
     ok.game_launch_path = String::new();
     assert!(sb.svc().validate_settings(&ok).is_empty());
     ok.game_launch_path = r"D:\Games\eldenring.exe".into();
@@ -4492,7 +4489,7 @@ fn apply_settings_requires_prune_confirmation_and_prunes_after_confirm() {
     let mut draft = AppSettings::default();
     draft.max_keep = 3;
     draft.interval_minutes = 5;
-    draft.sound_enabled = false;
+    draft.auto_start = true;
 
     // Unconfirmed -> PruneConfirmationRequired, nothing saved, nothing deleted.
     let err = sb.svc().apply_settings(&draft, false).unwrap_err();
@@ -4528,7 +4525,7 @@ fn apply_settings_requires_prune_confirmation_and_prunes_after_confirm() {
     let out = sb.svc().apply_settings(&draft, true).unwrap();
     assert_eq!(out.settings.max_keep, 3);
     assert_eq!(out.settings.interval_minutes, 5);
-    assert!(!out.settings.sound_enabled);
+    assert!(out.settings.auto_start);
     assert!(out.warnings.is_empty(), "warnings: {:?}", out.warnings);
     assert_eq!(out.pruned.len(), 1);
     assert_eq!(out.pruned[0].key, key);
@@ -4537,7 +4534,7 @@ fn apply_settings_requires_prune_confirmation_and_prunes_after_confirm() {
     let saved = sb.svc().settings().unwrap();
     assert_eq!(saved.max_keep, 3);
     assert_eq!(saved.interval_minutes, 5);
-    assert!(!saved.sound_enabled);
+    assert!(saved.auto_start);
 
     let after = sb.svc().snapshot_data(&key).unwrap();
     assert_eq!(after.active.len(), before.active.len() - 5);
@@ -4753,7 +4750,6 @@ fn apply_settings_without_prune_saves_and_emits() {
     draft.hotkey_save = "F7".into();
     draft.auto_backup_enabled = false;
     draft.auto_start = true;
-    draft.sound_enabled = false;
     draft.game_launch_path = r"D:\Games\eldenring.exe".into();
     assert!(
         sb.svc().validate_settings(&draft).is_empty(),
@@ -4782,7 +4778,6 @@ fn apply_settings_without_prune_saves_and_emits() {
     assert_eq!(s.hotkey_save, "F7");
     assert!(!s.auto_backup_enabled);
     assert!(s.auto_start);
-    assert!(!s.sound_enabled);
     assert_eq!(s.game_launch_path, r"D:\Games\eldenring.exe");
 
     // Persisted across reopen.
@@ -4794,7 +4789,7 @@ fn apply_settings_without_prune_saves_and_emits() {
     assert_eq!(s.close_behavior, "tray");
     assert_eq!(s.hotkey_save, "F7");
     assert_eq!(s.game_launch_path, r"D:\Games\eldenring.exe");
-    assert!(!s.sound_enabled);
+    assert!(s.auto_start);
 }
 
 // ===========================================================================

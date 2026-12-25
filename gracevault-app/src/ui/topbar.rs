@@ -10,7 +10,9 @@
 use crate::app::GraceApp;
 use crate::ui::widgets;
 use gracevault_app::model::{Busy, ViewKind};
-use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
+use gracevault_app::theme::{
+    FONT_MONO, FONT_UI, Palette, TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XL, TEXT_XS,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::input::Input;
@@ -23,12 +25,12 @@ fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
 }
 
 fn keycap(label: &'static str, p: &Palette, on_accent: bool, quiet: bool) -> Div {
-    let (bg, border, fg) = if on_accent {
-        (p.kbd_accent_bg, p.kbd_accent_border, p.on_accent)
+    let (bg, fg) = if on_accent {
+        (p.kbd_accent_bg, p.on_accent)
     } else if quiet {
-        (p.surface, p.kbd_border, p.kbd_text)
+        (p.surface2, p.kbd_text)
     } else {
-        (p.kbd_bg, p.kbd_border, p.kbd_text)
+        (p.kbd_bg, p.kbd_text)
     };
     div()
         .flex()
@@ -38,12 +40,10 @@ fn keycap(label: &'static str, p: &Palette, on_accent: bool, quiet: bool) -> Div
         .h(px(19.))
         .px(px(5.))
         .rounded(px(5.))
-        .border_1()
-        .border_color(border)
         .bg(bg)
         .text_color(fg)
         .font_family(FONT_MONO)
-        .text_size(px(9.5))
+        .text_size(px(TEXT_XS))
         .font_weight(FontWeight::MEDIUM)
         .line_height(relative(1.0))
         .whitespace_nowrap()
@@ -80,24 +80,22 @@ fn save_button(
         .h(px(height))
         .px(px(11.))
         .rounded(px(9.))
-        .border_1()
-        .text_size(px(12.))
+        .text_size(px(TEXT_SM))
         .font_family(FONT_UI)
         .font_weight(if primary {
             FontWeight::SEMIBOLD
         } else {
-            FontWeight(550.)
+            FontWeight::MEDIUM
         })
         .line_height(relative(1.0))
         .whitespace_nowrap()
         .flex_shrink_0()
         .when(primary, |d| {
             d.bg(p.accent)
-                .border_color(p.accent)
                 .text_color(p.on_accent)
-                .shadow(vec![BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.08)).blur_radius(px(2.))])
+                .shadow(vec![BoxShadow::new(px(0.), px(1.), p.shadow_soft.into()).blur_radius(px(2.))])
         })
-        .when(!primary, |d| d.border_color(p.line).text_color(p.text2))
+        .when(!primary, |d| d.bg(p.surface).text_color(p.text2))
         .when(enabled, move |d| {
             d.cursor_pointer()
                 .focusable()
@@ -105,9 +103,9 @@ fn save_button(
                 .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
                 .hover(move |s| {
                     if primary {
-                        s.bg(p.accent_hover).border_color(p.accent_hover)
+                        s.bg(p.accent_hover)
                     } else {
-                        s.bg(p.surface2).border_color(p.line_strong).text_color(p.text)
+                        s.bg(p.surface2).text_color(p.text)
                     }
                 })
                 .active(move |s| {
@@ -137,7 +135,7 @@ pub fn render(
 ) -> AnyElement {
     let kind = app.model.state.view.kind;
     let title = match kind {
-        ViewKind::All => "全部快照",
+        ViewKind::All => "全部存档",
         ViewKind::Starred => "已收藏",
         ViewKind::Recycle => "回收站",
     };
@@ -149,7 +147,7 @@ pub fn render(
 
     let viewport_w = window.viewport_size().width;
     let narrow = viewport_w <= px(900.);
-    let title_size = if compact_h || narrow { 19. } else { 20. };
+    let title_size = if compact_h || narrow { TEXT_LG } else { TEXT_XL };
 
     // Review 5 breakpoints: compact height (<= 680 outer) wins over the rail
     // and <= 900 rules; rail uses 190, <= 900 uses 176, wide uses 220.
@@ -202,7 +200,7 @@ pub fn render(
                 // Contains Chinese (`个时刻`); keep the UI family rather than
                 // the digits-only display face.
                 .font_family(FONT_UI)
-                .text_size(px(11.))
+                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight(450.))
                 .line_height(relative(1.5))
                 .text_color(p.text3)
@@ -229,7 +227,7 @@ pub fn render(
         .border_1()
         .border_color(if search_focused { p.accent } else { p.line })
         .shadow(vec![
-            BoxShadow::new(px(0.), px(1.), hsla(0., 0., 0., 0.025)).blur_radius(px(1.))
+            BoxShadow::new(px(0.), px(1.), p.shadow_hairline.into()).blur_radius(px(1.))
         ])
         .when(search_focused, move |d| {
             d.shadow(vec![
@@ -247,7 +245,7 @@ pub fn render(
                 .aria_label("搜索时刻、地点或角色")
                 .text_color(p.text)
                 .font_family(FONT_UI)
-                .text_size(px(12.5))
+                .text_size(px(TEXT_BASE))
                 .font_weight(FontWeight(450.))
                 .flex_1()
                 .min_w(px(0.))

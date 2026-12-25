@@ -290,35 +290,98 @@ fn read_u32_le(data: &[u8], off: usize) -> u32 {
     u32::from_le_bytes(data[off..off + 4].try_into().unwrap_or([0; 4]))
 }
 
-/// Parse total deaths for a character slot using the verified Elden Ring signature
-/// (`[deaths: u32][0xFF; 4][?][0x08]...[>=20 zeros]...[0x08]`) inside USER_DATA0s (past 16-byte MD5).
+/// Parse total deaths for a character slot using the verified Elden Ring
+/// `UserDataX` struct layout (`ClayAmore/ER-Save-Lib` & `ER-DeathCounter-Overlay`):
+///
+/// ```text
+/// pos + 0x00: total_deaths_count: u32        (<= 1_000_000)
+/// pos + 0x04: character_type: i32            (0xFFFFFFFF = None)
+/// pos + 0x08: in_online_session_flag: u8     (0 or 1)
+/// pos + 0x09: character_type_online: u32     (8u32 LE = [0x08, 0x00, 0x00, 0x00])
+/// pos + 0x0D: last_rested_grace: u32
+/// pos + 0x11: not_alone_flag: u8             (0 or 1)
+/// pos + 0x12: in_game_countdown_timer: u32
+/// pos + 0x16: unk_gamedataman: u32
+/// pos + 0x1A: event_flags [0x1BF99F bytes]
+/// pos + 0x1A + 0x1BF99F: event_flags_terminator (0x00)
+/// ```
+///
+/// Unlike older heuristics that scanned into `event_flags` looking for a
+/// specific early-game zero/0x08 pattern (which fails on late-game and Shadow
+/// of the Erdtree DLC saves whose early event flags are populated), this checks
+/// the exact `UserDataX` fields and verifies the `event_flags` terminator byte
+/// on full `0x280000` character slots.
 fn parse_slot_deaths(slot_body: &[u8]) -> Option<u32> {
-    let limit = slot_body.len().min(300_000);
-    let mut t = 15_000usize;
-    while t < limit {
-        if slot_body[t] == 0xFF {
-            let mut n = 0usize;
-            while t < limit && slot_body[t] == 0xFF {
-                n += 1;
-                t += 1;
+    const MAX_PLAUSIBLE_DEATHS: u32 = 1_000_000;
+    const EVENT_FLAGS_OFF: usize = 0x1A;
+    const EVENT_FLAGS_LEN: usize = 0x1BF99F;
+    const FULL_SLOT_MIN_LEN: usize = EVENT_FLAGS_OFF + EVENT_FLAGS_LEN + 5;
+
+    let is_full_slot = slot_body.len() >= FULL_SLOT_MIN_LEN;
+    let scan_end = if is_full_slot {
+        slot_body.len().saturating_sub(EVENT_FLAGS_OFF + EVENT_FLAGS_LEN + 5)
+    } else {
+        slot_body.len().saturating_sub(0x16)
+    };
+    let start = 0x3000usize.min(scan_end);
+    if start >= scan_end {
+        return None;
+    }
+
+    let check_at = |pos: usize, allow_online_flag: bool| -> Option<u32> {
+        if slot_body[pos + 4..pos + 8] != [0xFF, 0xFF, 0xFF, 0xFF] {
+            return None;
+        }
+        let online_flag = slot_body[pos + 8];
+        if allow_online_flag {
+            if online_flag > 1 {
+                return None;
             }
-            if n == 4 && t >= 8 && t + 47 < slot_body.len() && slot_body[t + 1] == 8 {
-                let mut zeros = 0usize;
-                for o in 2..47 {
-                    let b = slot_body[t + o];
-                    if b == 0 {
-                        zeros += 1;
-                    }
-                    if b == 8 {
-                        if zeros >= 20 {
-                            return Some(read_u32_le(slot_body, t - 8));
-                        }
-                        break;
-                    }
+        } else if online_flag != 0 {
+            return None;
+        }
+        if slot_body[pos + 9..pos + 13] != [0x08, 0x00, 0x00, 0x00] {
+            return None;
+        }
+        if slot_body[pos + 17] > 1 {
+            return None;
+        }
+        if is_full_slot {
+            let ef_term = pos + EVENT_FLAGS_OFF + EVENT_FLAGS_LEN;
+            if slot_body[ef_term] != 0 {
+                return None;
+            }
+            // FieldArea.size immediately follows event_flags_terminator (i32 >= 0, small).
+            let field_area_size = read_u32_le(slot_body, ef_term + 1);
+            if field_area_size > 0x40_000 {
+                return None;
+            }
+        }
+        let val = read_u32_le(slot_body, pos);
+        if val <= MAX_PLAUSIBLE_DEATHS {
+            Some(val)
+        } else {
+            None
+        }
+    };
+
+    // Pass 1: standard offline/solo save (`in_online_session_flag == 0`).
+    for pos in start..scan_end {
+        if slot_body[pos + 4] == 0xFF {
+            if let Some(val) = check_at(pos, false) {
+                return Some(val);
+            }
+        }
+    }
+    // Pass 2: fallback for saves captured during an online/co-op session
+    // (`in_online_session_flag == 1`), guarded by full-slot structural check.
+    if is_full_slot {
+        for pos in start..scan_end {
+            if slot_body[pos + 4] == 0xFF {
+                if let Some(val) = check_at(pos, true) {
+                    return Some(val);
                 }
             }
-        } else {
-            t += 1;
         }
     }
     None
@@ -848,6 +911,33 @@ mod tests {
         assert_eq!(read_save_stable(&sl2).unwrap().len(), 1_100_000);
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_slot_deaths_scans_past_300kb_for_late_game_and_dlc_saves() {
+        // Full real 0x280000 (2.62 MB) Elden Ring slot with populated/dirty
+        // early event_flags (late-game Lv.211 / Shadow of the Erdtree DLC).
+        let mut slot = vec![0u8; 0x280000];
+        let pos = 0x5A120usize; // ~368 KB (past old 300 KB cap)
+        slot[pos..pos + 4].copy_from_slice(&347u32.to_le_bytes());
+        slot[pos + 4..pos + 8].copy_from_slice(&[0xFF; 4]); // character_type = -1
+        slot[pos + 8] = 0x00; // in_online_session_flag
+        slot[pos + 9..pos + 13].copy_from_slice(&8u32.to_le_bytes()); // character_type_online = 8
+        slot[pos + 13..pos + 17].copy_from_slice(&11_101_950u32.to_le_bytes()); // Roundtable Hold grace
+        slot[pos + 17] = 0x00; // not_alone_flag
+        // Populate early event_flags with non-zero bits (would have broken the old heuristic).
+        for b in &mut slot[pos + 0x1A..pos + 0x80] {
+            *b = 0xAB;
+        }
+        // event_flags terminator == 0x00 followed by small FieldArea.size
+        let ef_term = pos + 0x1A + 0x1BF99F;
+        slot[ef_term] = 0x00;
+        slot[ef_term + 1..ef_term + 5].copy_from_slice(&0x120u32.to_le_bytes());
+        assert_eq!(parse_slot_deaths(&slot), Some(347));
+
+        // Implausible sentinel values (> 1_000_000) are rejected rather than shown as garbage.
+        slot[pos..pos + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert_eq!(parse_slot_deaths(&slot), None);
     }
 }
 

@@ -1,28 +1,45 @@
-//! Minimal embedded SVG icon source for GraceVault.
+//! Minimal embedded SVG icon source for ER-Save.
 //!
-//! Instead of mounting `gpui_kit::assets::AllAssets` (which embeds all 1,830+
-//! Lucide icons, ~1+ MiB), we compose `gpui_kit::assets::Assets` (the ~107
-//! default component icons, ~44 KB) with only the 11 extra icons used by our
-//! UI. All SVG bytes are borrowed directly from static storage with zero
-//! runtime copies.
+//! Embeds ONLY the exact 28 Lucide SVG icons used by ER-Save (and GPUI Input)
+//! via `icon_assets!`, dropping both `AllAssets` (1,830+ icons) and default
+//! `Assets` (107+ icons) so LTO dead-strips all unused SVG bytes from `.rdata`.
 
-use gpui_kit::assets::Assets as DefaultAssets;
 use gpui_kit::{AssetSource, Result, SharedString};
 use std::borrow::Cow;
 
 gpui_kit::assets::icon_assets!(
-    ExtraIcons,
+    AppIcons,
     [
+        ArrowLeftRight,
+        BookOpen,
+        Check,
+        ChevronDown,
+        ChevronLeft,
+        ChevronRight,
+        CircleAlert,
+        CircleX,
         Expand,
+        FolderOpen,
+        Gamepad2,
         Image,
+        Info,
         Layers,
+        LoaderCircle,
         Monitor,
+        Moon,
         Pencil,
+        Play,
+        Plus,
         RotateCcw,
+        Search,
         Shield,
         ShieldCheck,
         SlidersHorizontal,
+        Star,
+        StarFill,
+        Sun,
         Trash,
+        TriangleAlert,
         X,
     ]
 );
@@ -36,18 +53,11 @@ impl AssetSource for AppAssets {
         if path.is_empty() {
             return Ok(None);
         }
-        if let Some(bytes) = ExtraIcons.load(path)? {
-            return Ok(Some(bytes));
-        }
-        DefaultAssets.load(path)
+        AppIcons.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut paths = DefaultAssets.list(path)?;
-        paths.extend(ExtraIcons.list(path)?);
-        paths.sort();
-        paths.dedup();
-        Ok(paths)
+        AppIcons.list(path)
     }
 }
 
@@ -62,13 +72,16 @@ mod tests {
     #[test]
     fn all_used_icons_are_embedded() {
         let used = [
+            IconName::ArrowLeftRight,
             IconName::BookOpen,
             IconName::Check,
+            IconName::ChevronDown,
             IconName::ChevronLeft,
             IconName::ChevronRight,
             IconName::CircleAlert,
             IconName::Expand,
             IconName::FolderOpen,
+            IconName::Gamepad2,
             IconName::Image,
             IconName::Info,
             IconName::Layers,

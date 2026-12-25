@@ -10,7 +10,7 @@ pub mod widgets;
 
 use crate::app::GraceApp;
 use gracevault_app::model::{BannerTone, ContextMenuAction, ToastTone, ViewKind};
-use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette};
+use gracevault_app::theme::{FONT_MONO, FONT_UI, Palette, TEXT_SM, TEXT_XS};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{A11yDisabledExt as _, FocusTrapElement as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -27,7 +27,7 @@ pub fn render(app: &mut GraceApp, window: &mut Window, cx: &mut Context<GraceApp
     let compact_h = app.is_compact_height(window);
 
     let root = div()
-        .id("gracevault-root")
+        .id("er-save-root")
         .relative()
         .size_full()
         .flex()
@@ -121,9 +121,10 @@ fn workspace(
         .min_w(px(0.))
         .min_h(px(0.))
         .bg(p.surface)
-        .border_1()
-        .border_color(p.line)
         .rounded(px(12.))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(1.), p.shadow_card.into()).blur_radius(px(3.)),
+        ])
         .overflow_hidden()
         .when(!is_recycle, |d| {
             d.child(list::render_filter(
@@ -172,9 +173,10 @@ fn workspace(
         .h_full()
         .min_h(px(0.))
         .bg(p.surface)
-        .border_1()
-        .border_color(p.line)
         .rounded(px(12.))
+        .shadow(vec![
+            BoxShadow::new(px(0.), px(1.), p.shadow_card.into()).blur_radius(px(3.)),
+        ])
         .overflow_hidden()
         .child(
             div()
@@ -204,7 +206,7 @@ fn workspace(
 fn banner_colors(tone: BannerTone, p: &Palette) -> (Rgba, Rgba, Rgba) {
     match tone {
         BannerTone::Error => (p.danger_soft, p.danger_border, p.danger),
-        BannerTone::Warning => (p.gold_soft, p.gold_border, p.gold),
+        BannerTone::Warning => (p.warn_soft, p.warn_border, p.warn),
         BannerTone::Success => (p.success_soft, p.success_border, p.success),
         BannerTone::Info => (p.accent_soft, p.selected_border, p.accent_ink),
     }
@@ -219,7 +221,7 @@ fn banner_strip(
     action_label: &'static str,
     on_action: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let (bg, border, fg) = banner_colors(tone, p);
+    let (bg, _border, fg) = banner_colors(tone, p);
     let title: SharedString = title.into();
     let message: SharedString = message.into();
     div()
@@ -230,12 +232,10 @@ fn banner_strip(
         .items_center()
         .gap(px(10.))
         .w_full()
-        .px(px(11.))
+        .px(px(12.))
         .py(px(8.))
         .rounded(px(9.))
         .bg(bg)
-        .border_1()
-        .border_color(border)
         .child(
             div()
                 .flex()
@@ -245,14 +245,14 @@ fn banner_strip(
                 .flex_1()
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(TEXT_SM))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(fg)
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(TEXT_XS))
                         .line_height(relative(1.45))
                         .text_color(p.text2)
                         .child(message),
@@ -271,7 +271,7 @@ fn banner_strip(
                 .px(px(8.))
                 .py(px(4.))
                 .rounded(px(6.))
-                .text_size(px(11.))
+                .text_size(px(TEXT_XS))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(fg)
                 .hover(move |s| s.bg(p.hover))
@@ -448,16 +448,14 @@ fn render_context_menu(
     let mut menu = div()
         .id("snapshot-context-menu")
         .role(Role::Menu)
-        .aria_label("快照快捷菜单")
+        .aria_label("存档快捷菜单")
         .absolute()
         .left(px(x))
         .top(px(y))
         .w(px(menu_w))
         .p(px(5.))
         .rounded(px(10.))
-        .bg(p.surface)
-        .border_1()
-        .border_color(p.line_strong)
+        .bg(p.elevated)
         .shadow(vec![
             BoxShadow::new(px(0.), px(8.), p.shadow_toast.into()).blur_radius(px(24.)),
             BoxShadow::new(px(0.), px(2.), p.shadow_panel.into()).blur_radius(px(6.)),
@@ -517,7 +515,7 @@ fn render_context_menu(
             .px(px(9.))
             .rounded(px(7.))
             .font_family(FONT_UI)
-            .text_size(px(12.))
+            .text_size(px(TEXT_SM))
             .font_weight(FontWeight::MEDIUM)
             .text_color(fg)
             .when(enabled, move |d| {
@@ -542,7 +540,7 @@ fn render_context_menu(
                 div()
                     .flex_shrink_0()
                     .font_family(FONT_MONO)
-                    .text_size(px(10.))
+                    .text_size(px(TEXT_XS))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(if danger && enabled {
                         p.danger.opacity(0.75)
@@ -610,10 +608,13 @@ fn render_toast(
         .rounded(px(11.))
         .bg(p.toast_bg)
         .text_color(p.toast_text)
-        .text_size(px(12.))
+        .text_size(px(TEXT_SM))
         .font_weight(FontWeight::MEDIUM)
         .child(
             div()
+                .flex()
+                .items_center()
+                .justify_center()
                 .flex_shrink_0()
                 .text_color(check_color)
                 .child(widgets::icon_el(
@@ -630,12 +631,14 @@ fn render_toast(
             div()
                 .flex()
                 .flex_col()
+                .justify_center()
                 .gap(px(1.))
                 .min_w(px(0.))
                 .child(
                     div()
+                        .line_height(px(18.))
                         .when(toast.tone == ToastTone::Error, |d| {
-                            d.whitespace_normal().line_height(relative(1.4))
+                            d.whitespace_normal()
                         })
                         .when(toast.tone != ToastTone::Error, |d| d.truncate())
                         .child(toast.text.clone()),
@@ -643,8 +646,8 @@ fn render_toast(
                 .when_some(toast.subtitle.clone(), |d, sub| {
                     d.child(
                         div()
-                            .text_size(px(11.))
-                            .line_height(relative(1.35))
+                            .text_size(px(TEXT_XS))
+                            .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(p.toast_text)
                             .whitespace_normal()
@@ -653,6 +656,7 @@ fn render_toast(
                 }),
         );
     if let Some(action) = action {
+        let action_hover = p.hud_border;
         row = row.child(
             div()
                 .id("toast-action")
@@ -662,14 +666,18 @@ fn render_toast(
                 .tab_stop(true)
                 .focus_visible(move |s| s.shadow(focus_ring(p.focus)))
                 .cursor_pointer()
+                .flex()
+                .items_center()
+                .justify_center()
                 .flex_shrink_0()
                 .h(px(24.))
                 .px(px(8.))
                 .rounded(px(6.))
-                .text_size(px(11.5))
+                .text_size(px(TEXT_SM))
+                .line_height(px(16.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.toast_action)
-                .hover(move |s| s.bg(p.hover))
+                .hover(move |s| s.bg(action_hover))
                 .child(action.label())
                 .on_click(cx.listener(|this, _, window, cx| this.act_toast_action(window, cx))),
         );

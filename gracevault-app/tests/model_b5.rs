@@ -119,6 +119,7 @@ impl Harness {
         h
     }
 
+    #[allow(dead_code)]
     fn key() -> ProfileKey {
         ProfileKey::new(SID, FILE)
     }
@@ -370,7 +371,7 @@ fn journal_without_snapshots_shows_info_and_does_not_open() {
     assert!(h.mm().open_journal().is_none());
     assert!(h.m().state.journal.is_none());
     let toast = h.m().state.toast.as_ref().expect("info toast");
-    assert_eq!(toast.text, "暂无可查看的快照，请先保存或还原一次");
+    assert_eq!(toast.text, "暂无可查看的存档，请先保存或还原一次");
     assert_eq!(toast.tone, ToastTone::Info);
     assert!(!h.m().has_blocking_dialog_for_global_action());
 }
@@ -506,7 +507,7 @@ fn journal_failure_then_retry_and_empty_details() {
         assert!(j.details.is_none());
         let err = j.error.as_ref().expect("error text");
         assert!(err.contains("解析卷宗失败"), "error: {err}");
-        assert!(err.contains("无法读取卷宗"));
+        assert!(err.contains("无法读取角色详情"));
     }
     // Still modal / blocking while the error page is shown; retry is available.
     assert!(h.m().has_blocking_dialog_for_global_action());
@@ -701,7 +702,7 @@ fn export_deleted_snapshot_is_not_offered_and_export_gate_reports_busy() {
     assert!(h.m().state.export_busy.is_none());
     assert!(!h.m().state.export_selecting);
     let toast = h.m().state.toast.as_ref().expect("deleted export notice");
-    assert!(toast.text.contains("已删除的快照不能导出"), "toast: {}", toast.text);
+    assert!(toast.text.contains("已删除的存档不能导出"), "toast: {}", toast.text);
     assert_eq!(toast.tone, ToastTone::Info);
 
     // Busy write gate: a non-idle `busy` rejects export before any picker opens.
@@ -733,7 +734,7 @@ fn export_target_unavailable_when_snapshot_deleted_after_pick() {
     assert!(h.m().state.export_busy.is_none());
     assert!(!h.m().state.export_selecting);
     let toast = h.m().state.toast.as_ref().expect("error toast");
-    assert!(toast.text.contains("快照已不可导出"), "toast: {}", toast.text);
+    assert!(toast.text.contains("存档已不可导出"), "toast: {}", toast.text);
     assert_eq!(toast.tone, ToastTone::Error);
 }
 
@@ -889,4 +890,57 @@ fn start_game_readonly_flag_resolve_failure_and_execute_failure() {
     h.mm().state.busy = Busy::Saving;
     assert!(h.mm().begin_game_launch_with(|_| Ok("x".into())).is_none());
     h.mm().state.busy = Busy::Idle;
+}
+
+#[test]
+fn multi_profile_launch_paths_stay_isolated_in_app_model() {
+    let mut h = Harness::with_profile("multi-profile-launch");
+    let vanilla_key = ProfileKey::new(SID, "ER0000.sl2");
+    let coop_key = ProfileKey::new(SID, "ER0000.co2");
+    let coop_path = h.save_root.join(SID).join("ER0000.co2");
+    fs::create_dir_all(coop_path.parent().unwrap()).unwrap();
+    fs::write(&coop_path, big_save(2)).unwrap();
+    assert!(h.mm().refresh());
+    assert_eq!(h.m().state.profiles.len(), 2);
+
+    // Switch to .co2 (unbound Mod save): must reject launch and flag needs_binding.
+    assert!(h.mm().choose_profile(&coop_key));
+    assert!(h.m().active_profile_needs_launch_binding());
+    let plan = h
+        .mm()
+        .begin_game_launch_with(|_| panic!("unbound Mod save must not invoke resolver"));
+    assert!(plan.is_none());
+    let toast = h.m().state.toast.as_ref().expect("mod warning toast");
+    assert!(toast.text.contains("Mod 存档"), "toast: {}", toast.text);
+    assert_eq!(toast.tone, ToastTone::Error);
+
+    // Bind launcher directly to .co2 via Profile Switcher action.
+    h.mm()
+        .save_profile_launch_path(&coop_key, r"D:\Coop\ersc_launcher.exe".to_string())
+        .unwrap();
+    assert!(!h.m().active_profile_needs_launch_binding());
+    let coop_plan = h
+        .mm()
+        .begin_game_launch_with(|configured| {
+            assert_eq!(configured, r"D:\Coop\ersc_launcher.exe");
+            Ok(configured.to_string())
+        })
+        .expect("coop launch plan");
+    h.mm().finish_game_launch(&coop_plan, Ok(()));
+
+    // Switch back to vanilla ER0000.sl2: still independent (auto-detect "").
+    assert!(h.mm().choose_profile(&vanilla_key));
+    assert!(!h.m().active_profile_needs_launch_binding());
+    let vanilla_plan = h
+        .mm()
+        .begin_game_launch_with(|configured| {
+            assert_eq!(configured, "");
+            Ok(r"C:\Steam\EldenRing\Game\start_protected_game.exe".to_string())
+        })
+        .expect("vanilla launch plan");
+    assert_eq!(
+        vanilla_plan.target,
+        r"C:\Steam\EldenRing\Game\start_protected_game.exe"
+    );
+    h.mm().finish_game_launch(&vanilla_plan, Ok(()));
 }

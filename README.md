@@ -1,6 +1,6 @@
-# ER-Save · GraceVault 法环存档助手
+# ER-Save · 法环存档管理
 
-《艾尔登法环》存档管理桌面应用（Rust + GPUI）。对存档做带 BLAKE3 校验的原子快照、恢复、回收站、自动备份/修剪，并通过原生 Windows 集成提供托盘、全局热键、HUD 与开机自启。
+《艾尔登法环》Windows 桌面存档管理工具（Rust + GPUI 1.0）。对存档做带 BLAKE3 校验的原子快照、恢复、回收站、自动备份/修剪，并通过原生 Windows 集成提供托盘、全局热键、Win11 DWM 同色标题栏、非激活 HUD 与开机自启。
 
 仓库从旧 Tauri 版重构而来；**当前仓库只保留 Rust 核心与 GPUI 桌面壳**，不含旧前端/Tauri/构建产物/二进制测试夹具与历史包袱。
 
@@ -20,8 +20,8 @@ gracevault-app/      GPUI 桌面应用（gpui-kit 1.0）
   src/model.rs       AppModel 状态机、命令、后台任务/结果、设置/卷宗/导出/启动
   src/app.rs         GPUI 壳、动作分发、模态与快捷键编排
   src/ui/            顶栏/侧栏/列表/详情/模态/控件/主题
-  src/platform.rs    DPI/路径/提示音/缩略图采集/系统主题
-  src/desktop/       托盘/全局热键/自启/单实例/窗口/日志（Windows API）
+  src/platform.rs    DPI/路径/缩略图采集/系统主题/致命错误弹窗
+  src/desktop/       托盘/全局热键/自启/单实例/窗口与 DWM 标题栏/日志（Windows API）
   src/b5_platform.rs 原生目录/文件选择框、ShellExecute 启动、资源管理器打开/定位、Steam 探测
   src/hud.rs         HUD 提示/轻提醒窗口
   src/assets.rs      精简嵌入式 SVG 图标源（按需打包，替代全量图标包）
@@ -37,7 +37,7 @@ gracevault-app/      GPUI 桌面应用（gpui-kit 1.0）
 # 直接在仓库根目录运行（开发构建）
 cargo run
 
-# 发布构建 → target\release\gracevault-app.exe
+# 发布构建 → target\release\er-save.exe（打包产物：dist\法环存档管理.exe）
 cargo build --release
 
 # 核心测试
@@ -51,20 +51,20 @@ cargo test -p gracevault-app -- --test-threads=1
 
 ```powershell
 # 直接运行（生产默认路径）
-target\release\gracevault-app.exe
+target\release\er-save.exe
 
 # 隔离沙盒运行（开发/测试推荐，不碰真实数据）
-target\release\gracevault-app.exe `
+target\release\er-save.exe `
   --vault-dir D:\path\to\sandbox\vault `
   --save-root D:\path\to\sandbox\saves `
   --log-dir D:\path\to\sandbox\logs `
-  --autostart-value GraceVaultB4Test-local
+  --autostart-value ERSaveTest-local
 ```
 
-- 默认 vault：`%LOCALAPPDATA%\GraceVault\vault`（与旧 Tauri 版一致）；存档：`%APPDATA%\EldenRing`；日志：`%LOCALAPPDATA%\GraceVault\logs`。
-- 生产自启注册表值：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\GraceVault`。测试/预览务必传 `--autostart-value GraceVaultB4Test-*`，避免触碰真实值。
-- **首次用新版打开旧 Tauri vault 会自动迁移**（生成 `index.db.pre-migration-*.bak`），迁移后旧 Tauri 不能再打开同一个库；升级前先备份 `%LOCALAPPDATA%\GraceVault` 并先做副本演练。需要保留旧版可打开性时不要直接对真实库启动。
-- 若从受限/沙盒目录复制构建产物运行，请把 exe 复制到普通用户目录（如桌面子目录）后再运行，避免继承 Low Mandatory Level 导致写入真实 `%LOCALAPPDATA%\GraceVault` 报 `拒绝访问 (os error 5)`。
+- 默认 vault：`%LOCALAPPDATA%\ER-Save\vault`；存档：`%APPDATA%\EldenRing`；日志：`%LOCALAPPDATA%\ER-Save\logs`。
+- 生产自启注册表值：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ER-Save`。测试/预览务必传 `--autostart-value ERSaveTest-*`，避免触碰真实值。
+- 静默化体验（Calm Technology）：全程无提示音，仅保留应用内 Toast 与游戏内非激活 HUD 反馈。
+- 若从受限/沙盒目录复制构建产物运行，请把 exe 复制到普通用户目录（如桌面子目录）后再运行，避免继承 Low Mandatory Level 导致写入真实 `%LOCALAPPDATA%\ER-Save` 报 `拒绝访问 (os error 5)`。
 
 ## 当前状态（2026-12-22）
 

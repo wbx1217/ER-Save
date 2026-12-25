@@ -4,8 +4,15 @@
 //! under `std::env::temp_dir()` and cleans it up. No real vault/save/registry is
 //! touched.
 
+use super::blobs::{temp_path_for, unique_temp_path_for};
 use super::*;
 use crate::clock::FakeClock;
+use rusqlite::OptionalExtension;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 const SID: &str = "76561198330954970";
 const SID2: &str = "76561198000000001";
@@ -268,7 +275,7 @@ fn vault_end_to_end_dedup_restore_and_seq_numbers() {
     assert_eq!(v.list_snapshots(SID, FILE).unwrap().len(), 3);
     assert_eq!(v.list_deleted_snapshots(SID, FILE).unwrap().len(), 0);
 
-    // Settings persistence, including sound_enabled.
+    // Settings persistence.
     let custom = AppSettings {
         auto_backup_enabled: false,
         interval_minutes: 25,
@@ -280,7 +287,7 @@ fn vault_end_to_end_dedup_restore_and_seq_numbers() {
         hotkey_restore: "F10".into(),
         hotkey_toggle_window: "Alt+Q".into(),
         game_launch_path: r"D:\ModEngine2\launchmod_eldenring.bat".into(),
-        sound_enabled: false,
+        profile_launch_paths: std::collections::BTreeMap::new(),
     };
     v.save_settings(&custom).unwrap();
     let loaded = v.get_settings().unwrap();
@@ -288,7 +295,6 @@ fn vault_end_to_end_dedup_restore_and_seq_numbers() {
     assert_eq!(loaded.max_keep, 50);
     assert_eq!(loaded.close_behavior, "tray");
     assert!(loaded.auto_start);
-    assert!(!loaded.sound_enabled);
     assert_eq!(
         loaded.game_launch_path,
         r"D:\ModEngine2\launchmod_eldenring.bat"
@@ -1640,9 +1646,8 @@ fn settings_defaults_and_legacy_json_compat() {
     assert_eq!(d.hotkey_restore, "F9");
     assert_eq!(d.hotkey_toggle_window, "Alt+E");
     assert_eq!(d.game_launch_path, "");
-    assert!(d.sound_enabled);
     let json = serde_json::to_string(&d).unwrap();
-    assert!(json.contains("\"soundEnabled\":true"), "{json}");
+    assert!(!json.contains("soundEnabled"), "removed audio field must not serialize: {json}");
     assert!(json.contains("\"hotkeySave\":\"F8\""), "{json}");
 
     let tv = open_fake("settings", 1_700_000_000);
@@ -1653,7 +1658,7 @@ fn settings_defaults_and_legacy_json_compat() {
     );
 
     // Old JSON: saved hotkeys / close behaviour / autostart / launch path must be
-    // preserved; new fields missing from the old JSON fall back to defaults.
+    // preserved; removed legacy `soundEnabled` field is ignored without error.
     let legacy = r#"{
         "autoBackupEnabled": false,
         "intervalMinutes": 25,
@@ -1664,7 +1669,8 @@ fn settings_defaults_and_legacy_json_compat() {
         "hotkeyStarSave": "Shift+F6",
         "hotkeyRestore": "F10",
         "hotkeyToggleWindow": "Alt+Q",
-        "gameLaunchPath": "D:\\game.bat"
+        "gameLaunchPath": "D:\\game.bat",
+        "soundEnabled": true
     }"#;
     v.conn
         .execute(
@@ -1684,10 +1690,6 @@ fn settings_defaults_and_legacy_json_compat() {
     assert_eq!(loaded.hotkey_restore, "F10");
     assert_eq!(loaded.hotkey_toggle_window, "Alt+Q");
     assert_eq!(loaded.game_launch_path, r"D:\game.bat");
-    assert!(
-        loaded.sound_enabled,
-        "missing soundEnabled defaults to true"
-    );
 
     // Very old JSON missing the hotkey fields: only the missing ones get the new
     // defaults; previously stored values (even legacy F5) are never overwritten.
@@ -1714,11 +1716,11 @@ fn settings_defaults_and_legacy_json_compat() {
     assert_eq!(loaded2.hotkey_restore, "F9", "missing field -> new default");
     assert_eq!(loaded2.hotkey_toggle_window, "Alt+E");
     assert_eq!(loaded2.close_behavior, "exit");
-    assert!(loaded2.sound_enabled);
     assert!(!loaded2.auto_start, "missing field -> default false");
     assert_eq!(loaded2.game_launch_path, "");
 
-    // Minimal JSON with only some fields: everything else defaults.
+    // Minimal legacy JSON containing removed `soundEnabled: false`: loads cleanly
+    // and fills missing fields with defaults.
     v.conn
         .execute(
             "UPDATE settings SET value = ?1 WHERE key = 'app_settings'",
@@ -1727,7 +1729,6 @@ fn settings_defaults_and_legacy_json_compat() {
         .unwrap();
     let loaded3 = v.get_settings().unwrap();
     assert!(!loaded3.auto_backup_enabled);
-    assert!(!loaded3.sound_enabled, "explicit false must be preserved");
     assert_eq!(loaded3.interval_minutes, 10);
     assert_eq!(loaded3.max_keep, 30);
     assert_eq!(loaded3.hotkey_save, "F8");
@@ -1736,14 +1737,14 @@ fn settings_defaults_and_legacy_json_compat() {
 
     // Round-trip new settings across reopen.
     let mut custom = AppSettings::default();
-    custom.sound_enabled = false;
+    custom.auto_start = true;
     custom.hotkey_save = "F7".into();
     v.save_settings(&custom).unwrap();
     drop(tv.vault);
     let clock = tv.clock.clone();
     let v2 = Vault::open_with_clock(&tv.root, Arc::new(clock)).unwrap();
     let loaded4 = v2.get_settings().unwrap();
-    assert!(!loaded4.sound_enabled);
+    assert!(loaded4.auto_start);
     assert_eq!(loaded4.hotkey_save, "F7");
     assert_eq!(loaded4.hotkey_restore, "F9");
     drop(v2);

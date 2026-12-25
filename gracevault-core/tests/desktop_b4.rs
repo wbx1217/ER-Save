@@ -1047,15 +1047,14 @@ fn close_text_helpers() {
     use CloseAskChoice::{Cancel, Exit, MinimizeToTray};
     use CloseBehavior as CB;
 
-    assert_eq!(close_confirm_title(), "关闭 GraceVault");
+    assert_eq!(close_confirm_title(), "关闭主窗口");
     let body = close_confirm_body();
     assert!(body.contains("最小化到托盘"), "{body}");
-    assert!(body.contains("直接退出"), "{body}");
-    assert!(body.contains("后台自动备份"), "{body}");
-    assert!(body.contains("写操作"), "{body}");
+    assert!(body.contains("自动备份"), "{body}");
+    assert!(body.contains("后台"), "{body}");
 
-    assert_eq!(close_remember_label(), "以后都这样（可在设置改回）");
-    assert!(close_remember_label().contains("可在设置改回"));
+    assert_eq!(close_remember_label(), "记住我的选择（可在设置中修改）");
+    assert!(close_remember_label().contains("可在设置中修改"));
 
     assert_eq!(close_choice_label(MinimizeToTray), "最小化到托盘");
     assert_eq!(close_choice_label(Exit), "直接退出");
@@ -1408,7 +1407,7 @@ fn tray_show_and_hotkey_labels() {
     assert_eq!(TRAY_SAVE_LABEL, "保存当前存档");
     assert_eq!(TRAY_STAR_SAVE_LABEL, "收藏保存");
     assert_eq!(TRAY_QUIT_LABEL, "退出");
-    assert_eq!(TRAY_RECENT_HEADER, "最近快照");
+    assert_eq!(TRAY_RECENT_HEADER, "最近存档");
     assert_eq!(show_label_for(false), "显示主窗口");
     assert_eq!(show_label_for(true), "隐藏主窗口");
 
@@ -1557,7 +1556,7 @@ fn format_hhmm_utc_wraps_day_boundaries() {
 
 #[test]
 fn autostart_value_name_and_quoted_command() {
-    assert_eq!(AUTOSTART_VALUE_NAME, "GraceVault");
+    assert_eq!(AUTOSTART_VALUE_NAME, "ER-Save");
     assert_eq!(
         AUTOSTART_RUN_KEY,
         r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -1595,8 +1594,8 @@ fn autostart_value_name_and_quoted_command() {
 #[test]
 fn instance_names_default_and_test_namespace() {
     let names = default_instance_names();
-    assert_eq!(names.mutex, r"Local\GraceVault.SingleInstance.v1");
-    assert_eq!(names.wake_event, r"Local\GraceVault.SecondLaunch.v1");
+    assert_eq!(names.mutex, r"Local\ER-Save.SingleInstance.v1");
+    assert_eq!(names.wake_event, r"Local\ER-Save.SecondLaunch.v1");
     assert_eq!(names.mutex, DEFAULT_INSTANCE_MUTEX);
     assert_eq!(names.wake_event, DEFAULT_INSTANCE_EVENT);
     assert_ne!(names.mutex, names.wake_event);
@@ -1613,14 +1612,14 @@ fn instance_names_default_and_test_namespace() {
     let test = test_instance_names("b4-123-7");
     assert_eq!(
         test.mutex,
-        r"Local\GraceVault.Test.b4-123-7.SingleInstance.v1"
+        r"Local\ER-Save.Test.b4-123-7.SingleInstance.v1"
     );
     assert_eq!(
         test.wake_event,
-        r"Local\GraceVault.Test.b4-123-7.SecondLaunch.v1"
+        r"Local\ER-Save.Test.b4-123-7.SecondLaunch.v1"
     );
-    assert!(test.mutex.starts_with(r"Local\GraceVault.Test."));
-    assert!(test.wake_event.starts_with(r"Local\GraceVault.Test."));
+    assert!(test.mutex.starts_with(r"Local\ER-Save.Test."));
+    assert!(test.wake_event.starts_with(r"Local\ER-Save.Test."));
     assert_ne!(test.mutex, names.mutex);
     assert_ne!(test.wake_event, names.wake_event);
     assert_ne!(test.mutex, test.wake_event);
@@ -1631,28 +1630,28 @@ fn instance_names_default_and_test_namespace() {
     let weird = test_instance_names(" a b\\c/d:e ");
     assert_eq!(
         weird.mutex,
-        r"Local\GraceVault.Test.a_b_c_d_e.SingleInstance.v1"
+        r"Local\ER-Save.Test.a_b_c_d_e.SingleInstance.v1"
     );
     assert_eq!(weird, test_instance_names("a b\\c/d:e"));
     assert_eq!(
         test_instance_names("").mutex,
-        r"Local\GraceVault.Test.default.SingleInstance.v1"
+        r"Local\ER-Save.Test.default.SingleInstance.v1"
     );
     assert_eq!(
         test_instance_names("   ").wake_event,
-        r"Local\GraceVault.Test.default.SecondLaunch.v1"
+        r"Local\ER-Save.Test.default.SecondLaunch.v1"
     );
     let long = test_instance_names(&"x".repeat(200));
     assert_eq!(
         long.mutex,
         format!(
-            r"Local\GraceVault.Test.{}.SingleInstance.v1",
+            r"Local\ER-Save.Test.{}.SingleInstance.v1",
             "x".repeat(48)
         )
     );
     // A tag cannot break out of the `.Test.` namespace.
-    let sneaky = test_instance_names(r"..\GraceVault.SingleInstance");
-    assert!(sneaky.mutex.starts_with(r"Local\GraceVault.Test."));
+    let sneaky = test_instance_names(r"..\ER-Save.SingleInstance");
+    assert!(sneaky.mutex.starts_with(r"Local\ER-Save.Test."));
     assert!(!sneaky.mutex.contains(r"..\"));
     assert!(!sneaky.mutex.contains(r"\.Test."));
 }
@@ -1754,7 +1753,7 @@ fn custom_settings() -> AppSettings {
         hotkey_restore: "F7".to_string(),
         hotkey_toggle_window: "Alt+W".to_string(),
         game_launch_path: r"D:\Games\Elden Ring\Game\eldenring.exe".to_string(),
-        sound_enabled: false,
+        profile_launch_paths: std::collections::BTreeMap::new(),
     }
 }
 
@@ -1913,7 +1912,6 @@ fn service_set_close_behavior_only_persists_only_that_field() {
         updated.game_launch_path,
         r"D:\Games\Elden Ring\Game\eldenring.exe"
     );
-    assert!(!updated.sound_enabled);
 
     // Same convention as apply_settings: bump state_version + SettingsChanged.
     assert_eq!(sb.svc().state_version(), sv0 + 1);
@@ -2192,7 +2190,6 @@ fn service_set_auto_start_only_persists_only_that_field() {
     assert_eq!(updated.hotkey_star_save, "Shift+F6");
     assert_eq!(updated.hotkey_restore, "F7");
     assert_eq!(updated.hotkey_toggle_window, "Alt+W");
-    assert!(!updated.sound_enabled);
     assert_eq!(sb.svc().state_version(), sv0 + 1);
     assert_eq!(sb.svc().drain_events(), vec![ServiceEvent::SettingsChanged]);
     assert!(sb.svc().take_warnings().is_empty());
@@ -2256,7 +2253,6 @@ fn service_single_field_methods_on_a_fresh_vault_keep_defaults() {
     assert_eq!(updated.interval_minutes, 10);
     assert_eq!(updated.max_keep, 30);
     assert!(!updated.auto_start);
-    assert!(updated.sound_enabled);
     assert_eq!(updated.game_launch_path, "");
     assert_eq!(sb.svc().state_version(), sv0 + 1);
     assert_eq!(sb.svc().drain_events(), vec![ServiceEvent::SettingsChanged]);

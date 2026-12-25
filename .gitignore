@@ -1,6 +1,7 @@
 # Rust build artifacts
 /target/
 **/target/
+/dist/
 
 # Local runtime/test logs and temp data
 *.log
