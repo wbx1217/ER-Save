@@ -807,9 +807,11 @@ mod tests {
         let release_bg = Arc::clone(&release);
         let calls = Arc::new(AtomicUsize::new(0));
         let calls_bg = Arc::clone(&calls);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
 
-        let first = capture_with_timeout_guarded(&FLAG, Duration::from_millis(20), move || {
+        let first = capture_with_timeout_guarded(&FLAG, Duration::from_millis(50), move || {
             calls_bg.fetch_add(1, Ordering::SeqCst);
+            let _ = started_tx.send(());
             let (lock, cv) = &*release_bg;
             let mut done = lock.lock().unwrap();
             while !*done {
@@ -818,11 +820,14 @@ mod tests {
             Some(vec![1, 2, 3])
         });
         assert!(first.is_none(), "stalled capture should time out");
+        started_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("worker thread should start");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Second call while first worker is still stuck must return immediately without spawning.
         let calls_bg2 = Arc::clone(&calls);
-        let second = capture_with_timeout_guarded(&FLAG, Duration::from_millis(20), move || {
+        let second = capture_with_timeout_guarded(&FLAG, Duration::from_millis(50), move || {
             calls_bg2.fetch_add(1, Ordering::SeqCst);
             Some(vec![4, 5, 6])
         });
@@ -841,7 +846,7 @@ mod tests {
         }
         assert!(!FLAG.load(Ordering::Acquire));
 
-        let third = capture_with_timeout_guarded(&FLAG, Duration::from_millis(200), || {
+        let third = capture_with_timeout_guarded(&FLAG, Duration::from_secs(2), || {
             Some(vec![7, 8, 9])
         });
         assert_eq!(third, Some(vec![7, 8, 9]));

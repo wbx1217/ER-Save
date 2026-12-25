@@ -110,9 +110,15 @@ struct WinRunStore;
 impl RunStore for WinRunStore {
     fn read(&self, value_name: &str) -> std::io::Result<Option<String>> {
         let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-        // A missing Run key counts as a read failure (US-68: read errors are
-        // surfaced), while a missing *value* inside the key is simply absent.
-        let key = hkcu.open_subkey_with_flags(AUTOSTART_RUN_KEY, KEY_QUERY_VALUE)?;
+        let key = match hkcu.open_subkey_with_flags(AUTOSTART_RUN_KEY, KEY_QUERY_VALUE) {
+            Ok(key) => key,
+            // A fresh Windows user profile / ephemeral CI runner may not have
+            // created `HKCU\...\Run` yet; treat a missing Run key as absent
+            // (`Ok(None)`), matching `write` and `delete`. Permission/IO errors
+            // still surface as `Err`.
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
+        };
         match key.get_value::<String, _>(value_name) {
             Ok(v) => Ok(Some(v)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
