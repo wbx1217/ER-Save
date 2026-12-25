@@ -22,8 +22,8 @@
 
 ## 快速开始
 
-1. 前往 [GitHub Releases](https://github.com/wbx1217/ER-Save/releases) 下载最新版 **`法环存档管理.exe`**（可选下载 `SHA256SUMS.txt` 核对校验码）。
-2. 将 `法环存档管理.exe` 放到任意普通文件夹（例如桌面或工具目录），**直接双击运行**即可 —— 无需安装、无需额外运行库、不写系统目录。
+1. 前往 [GitHub Releases](https://github.com/wbx1217/ER-Save/releases) 下载最新版 **`ER-Save.exe`**（可选下载 `SHA256SUMS.txt` 核对校验码）。
+2. 将 `ER-Save.exe` 放到任意普通文件夹（例如桌面或工具目录），**直接双击运行**即可 —— 无需安装、无需额外运行库、不写系统目录。
 3. 程序会自动探测 `%APPDATA%\EldenRing` 下的游戏存档；如需退出或隐藏，点击窗口右上角 `×` 可选择「最小化到托盘」或「直接退出」。
 
 > **提示**：首次在未签名的个人电脑上运行时，Windows SmartScreen 可能会提示未知发布者，点击「更多信息 → 仍要运行」即可。
@@ -100,7 +100,7 @@
 | **运行日志** | `%LOCALAPPDATA%\ER-Save\logs\er-save.log` | 自动脱敏 SteamID，超过 1 MiB 自动轮转 |
 | **开机自启项** | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\ER-Save` | 仅在开启「开机自启」时写入，关闭即清除 |
 
-> **如何彻底卸载？** 关闭程序（若开启过开机自启请先在设置中关闭）→ 删除 `法环存档管理.exe` → 如需一并清除全部历史备份，再手动删除 `%LOCALAPPDATA%\ER-Save\` 即可。你的 `%APPDATA%\EldenRing\` 游戏存档完全不受影响。
+> **如何彻底卸载？** 关闭程序（若开启过开机自启请先在设置中关闭）→ 删除 `ER-Save.exe` → 如需一并清除全部历史备份，再手动删除 `%LOCALAPPDATA%\ER-Save\` 即可。你的 `%APPDATA%\EldenRing\` 游戏存档完全不受影响。
 
 ---
 

@@ -1,6 +1,6 @@
 [package]
 name = "gracevault-core"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "GraceVault shared core: storage, recovery, migration, AppService and pure view model (headless, sandboxed tests)"
 publish = false

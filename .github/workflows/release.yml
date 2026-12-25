@@ -47,11 +47,11 @@ jobs:
             throw "Release binary ($mb MiB) exceeded 33.5 MiB US-76 budget!"
           }
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item $exe "dist/法环存档管理.exe"
+          Copy-Item $exe "dist/ER-Save.exe"
           Copy-Item "LICENSE" "dist/LICENSE"
           Copy-Item "README.md" "dist/README.md"
-          $hash = (Get-FileHash "dist/法环存档管理.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  法环存档管理.exe" | Set-Content -Encoding utf8 "dist/SHA256SUMS.txt"
+          $hash = (Get-FileHash "dist/ER-Save.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ER-Save.exe" | Set-Content -Encoding utf8 "dist/SHA256SUMS.txt"
           Get-Content "dist/SHA256SUMS.txt"
 
       - name: Upload release artifact
@@ -65,7 +65,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/法环存档管理.exe
+            dist/ER-Save.exe
             dist/SHA256SUMS.txt
           generate_release_notes: true
         env:
