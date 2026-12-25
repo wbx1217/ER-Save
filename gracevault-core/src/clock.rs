@@ -76,10 +76,6 @@ impl FakeClock {
             .fetch_add(secs.saturating_mul(1_000), Ordering::SeqCst);
     }
 
-    pub fn set_millis(&self, millis: i64) {
-        self.now_ms.store(millis, Ordering::SeqCst);
-    }
-
     pub fn advance_millis(&self, millis: i64) {
         self.now_ms.fetch_add(millis, Ordering::SeqCst);
     }

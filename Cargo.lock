@@ -2957,7 +2957,7 @@ dependencies = [
 
 [[package]]
 name = "gracevault-app"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "chrono",
  "dirs 7.0.0",
@@ -2974,7 +2974,7 @@ dependencies = [
 
 [[package]]
 name = "gracevault-core"
-version = "0.2.1"
+version = "0.2.2"
 dependencies = [
  "blake3",
  "chrono",

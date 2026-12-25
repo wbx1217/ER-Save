@@ -192,7 +192,9 @@ impl AppModel {
     /// Clear transient inspector/editor/lightbox state and any pending preview
     /// (used when the user navigates or starts another operation).
     pub(super) fn clear_transient(&mut self) {
-        self.state.inspector = Inspector::Detail;
+        if !self.state.busy.is_restore() {
+            self.state.inspector = Inspector::Detail;
+        }
         self.state.note_editing = None;
         self.state.note_error = None;
         self.state.lightbox = None;

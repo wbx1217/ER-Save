@@ -660,6 +660,23 @@ impl Vault {
         self.query_records(&sql, steam_id, filename)
     }
 
+    /// Latest `created_at` (UTC seconds) among active non-`pre_restore`
+    /// automatic snapshots (`auto` / `launch` / `exit`) for a profile.
+    pub fn latest_auto_created_at(
+        &self,
+        steam_id: &str,
+        filename: &str,
+    ) -> Result<Option<i64>> {
+        let ts = self.conn.query_row(
+            "SELECT MAX(created_at) FROM snapshots
+             WHERE steam_id = ?1 AND filename = ?2 COLLATE NOCASE
+               AND deleted = 0 AND category IN ('auto', 'launch', 'exit')",
+            params![steam_id, filename],
+            |row| row.get::<_, Option<i64>>(0),
+        )?;
+        Ok(ts)
+    }
+
     /// Returns the BLAKE3 hash of the latest active non-`pre_restore` snapshot.
     pub fn latest_hash(&self, steam_id: &str, filename: &str) -> Result<Option<String>> {
         let hash = self

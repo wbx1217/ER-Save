@@ -781,6 +781,11 @@ impl AppService {
             .map_err(|e| map_storage(e, "读取保险库存储统计失败"))
     }
 
+    /// Release unused SQLite page cache memory back to the OS.
+    pub fn shrink_memory(&self) {
+        lock_inner(&self.inner).vault.shrink_memory();
+    }
+
     /// Root directory of the vault (`index.db`, `blobs/`, `thumbs/`).
     ///
     /// Strictly read-only and lock-free: never touches `Mutex<Inner>` or

@@ -3056,3 +3056,29 @@ fn jobs_are_send_and_model_is_send() {
     assert_eq!(h.success().target_id, s1);
     assert_eq!(h.read_save(&Harness::key()), small_save(1));
 }
+
+#[test]
+fn view_navigation_is_blocked_during_active_restore() {
+    let mut h = Harness::with_profile("nav-blocked-restore");
+    let s1 = h.model_save(1, false);
+    let s2 = h.model_save(2, false);
+    let _job = h.preview_and_confirm(s1);
+    assert_eq!(h.m().state.busy, Busy::Restoring);
+    assert!(matches!(h.m().state.inspector, Inspector::Confirm(_)));
+
+    assert!(!h.mm().select(s2));
+    assert!(!h.mm().set_view(ViewKind::Recycle));
+    assert!(!h.mm().set_type_filter(TypeFilter::Manual));
+    assert!(!h.mm().set_query("foo"));
+    assert!(!h.mm().clear_search());
+    assert!(!h.mm().set_page(1));
+    assert!(!h.mm().next_page());
+    assert!(!h.mm().prev_page());
+    assert!(!h.mm().select_adjacent(1));
+    assert!(!h.mm().select_page_edge(false));
+    assert!(!h.mm().reveal(s2));
+    assert!(!h.mm().reset_empty());
+    assert!(!h.mm().show_saved(s2));
+    assert!(!h.mm().show_in_recycle(s2));
+    assert!(matches!(h.m().state.inspector, Inspector::Confirm(_)));
+}

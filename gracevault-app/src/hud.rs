@@ -39,26 +39,17 @@
 //!     // ... open the main window exactly as today ...
 //! });
 //!
-//! // app.rs — hold one handle in GraceApp (all handles share one HUD window):
-//! pub hud: hud::HudController,      // hud::HudController::new() in GraceApp::new
-//!
-//! // Worker / failure path on the GPUI foreground thread, when the main
-//! // window is NOT active (hidden / unfocused / minimized):
+//! // app.rs — call the free functions on the GPUI foreground thread:
 //! let use_hud = hud::should_use_hud(window, cx);   // or `!window.is_window_active()`
 //! if use_hud {
-//!     this.hud.show(cx, "自动备份失败", "存档正被游戏占用，30 秒后重试", hud::HudTone::Error);
+//!     hud::show(cx, "自动备份失败", "存档正被游戏占用，30 秒后重试", hud::HudTone::Error);
 //! } else {
 //!     // main window visible & focused -> in-app toast (existing UI path)
 //! }
 //! ```
 //!
-//! If the worker only has a window handle (no `&Window`), use
-//! [`should_use_hud_for`]. `GraceApp` methods taking `cx: &mut Context<Self>`
-//! can pass `cx` directly (`Context` derefs to `App`).
-//!
-//! The free functions [`show`] / [`hide`] are equivalent to
-//! [`HudController::show`] / [`HudController::hide`]; both styles share the
-//! same per-thread HUD window. Do not mix them with a second window toolkit.
+//! `GraceApp` methods taking `cx: &mut Context<Self>` can pass `cx` directly
+//! (`Context` derefs to `App`). Do not mix with a second window toolkit.
 //!
 //! # Threading / lifecycle
 //!
@@ -97,14 +88,13 @@ use gpui_kit::*;
 use gracevault_app::theme::{dark as hud_palette, Palette, FONT_UI, TEXT_BASE, TEXT_XL};
 use std::cell::RefCell;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWCP_ROUND, DWMWA_BORDER_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE,
 };
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
-use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
@@ -165,59 +155,6 @@ impl HudTone {
     }
 }
 
-/// Handle to the process' single HUD window (per foreground thread).
-///
-/// Zero-sized and shared: `HudController::new()` always refers to the same
-/// HUD. Hold one in `GraceApp` (`pub hud: hud::HudController`) and call
-/// [`HudController::show`] / [`HudController::hide`] on the GPUI main thread.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct HudController;
-
-impl HudController {
-    /// Create a handle. Cheap; does not create the window. The window is
-    /// created lazily by the first [`HudController::show`].
-    pub fn new() -> Self {
-        Self
-    }
-
-    /// Show `title` / `subtitle` with the given `tone`, or replace the message
-    /// of the HUD that is already visible. Re-shows a hidden HUD at the same
-    /// top-right position. Every call restarts the 2.2 s auto-hide timer.
-    ///
-    /// Must be called on the GPUI foreground thread with the app context
-    /// (`&mut Context<GraceApp>` coerces to `&mut App`). Never activates the
-    /// HUD or the main window. Empty/control characters are sanitised and
-    /// over-long text is ellipsised so it fits the 380x72 card.
-    pub fn show(
-        &mut self,
-        cx: &mut App,
-        title: impl Into<String>,
-        subtitle: impl Into<String>,
-        tone: HudTone,
-    ) {
-        show_message(cx, title.into(), subtitle.into(), tone);
-    }
-
-    /// Hide the HUD immediately and cancel any pending auto-hide timer. Safe
-    /// to call when no HUD has ever been shown.
-    pub fn hide(&mut self, cx: &mut App) {
-        hide_message(cx);
-    }
-
-    /// Whether the HUD is currently shown (not hidden by the 2.2 s timer).
-    #[allow(dead_code)]
-    pub fn is_visible(&self) -> bool {
-        HUD.with(|cell| cell.borrow().visible)
-    }
-
-    /// Whether a HUD window currently exists (it may be hidden after
-    /// auto-hide; the next `show` then replaces it with a fresh window).
-    #[allow(dead_code)]
-    pub fn is_created(&self) -> bool {
-        HUD.with(|cell| cell.borrow().hwnd.is_some())
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Public free functions
 // ---------------------------------------------------------------------------
@@ -230,35 +167,23 @@ pub fn init(_cx: &mut App) {
     });
 }
 
-/// Free-function form of [`HudController::show`] (same HUD window).
+/// Show `title` / `subtitle` with the given `tone`, or replace the message of
+/// the HUD that is already visible. Every call restarts the 2.2 s auto-hide
+/// timer. Must be called on the GPUI foreground thread.
 pub fn show(cx: &mut App, title: impl Into<String>, subtitle: impl Into<String>, tone: HudTone) {
-    HudController::new().show(cx, title, subtitle, tone);
+    show_message(cx, title.into(), subtitle.into(), tone);
 }
 
-/// Free-function form of [`HudController::hide`] (same HUD window).
+/// Hide the HUD immediately and cancel any pending auto-hide timer.
 pub fn hide(cx: &mut App) {
-    HudController::new().hide(cx);
+    hide_message(cx);
 }
 
 /// Routing helper for the app: `true` when feedback should go to the HUD,
 /// i.e. the main window is **not** the active window (hidden, unfocused or
-/// minimized). When this returns `false` the main window is visible and
-/// focused, so the caller should use the in-app toast instead.
-///
-/// This is the GPUI-level check (`Window::is_window_active`), which is false
-/// for a hidden window, a minimized window and a window that lost focus.
+/// minimized).
 pub fn should_use_hud(window: &Window, _cx: &App) -> bool {
     !window.is_window_active()
-}
-
-/// Same routing check when only an `AnyWindowHandle` is available (e.g. in an
-/// async worker task that stored the main window handle). Returns `true`
-/// (use the HUD) if the window can no longer be read (closed).
-#[allow(dead_code)]
-pub fn should_use_hud_for(handle: AnyWindowHandle, cx: &mut App) -> bool {
-    handle
-        .update(cx, |_, window, _| !window.is_window_active())
-        .unwrap_or(true)
 }
 
 // ---------------------------------------------------------------------------
@@ -447,9 +372,13 @@ struct HudRect {
 /// the primary monitor's full bounds (`rcMonitor`; a fullscreen game covers
 /// the taskbar, so the full monitor is the right anchor). Falls back to the
 /// primary screen size if monitor enumeration fails.
-fn hud_rect_physical() -> HudRect {
+fn hud_rect_physical(hwnd: Option<isize>) -> HudRect {
     unsafe {
-        let mut dpi = GetDpiForSystem();
+        let mut dpi = hwnd
+            .filter(|&h| h != 0)
+            .map(|h| GetDpiForWindow(h as HWND))
+            .filter(|&d| d > 0)
+            .unwrap_or_else(|| GetDpiForSystem());
         if dpi == 0 {
             dpi = 96;
         }
@@ -459,8 +388,10 @@ fn hud_rect_physical() -> HudRect {
         let h = (HUD_HEIGHT_PX * scale).round() as i32;
         let margin = (HUD_MARGIN_PX * scale).round() as i32;
 
-        let pt = POINT { x: 0, y: 0 };
-        let monitor = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+        let monitor = match hwnd.filter(|&h| h != 0) {
+            Some(h) => MonitorFromWindow(h as HWND, MONITOR_DEFAULTTOPRIMARY),
+            None => MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY),
+        };
         let mut info = MONITORINFO {
             cbSize: std::mem::size_of::<MONITORINFO>() as u32,
             ..Default::default()
@@ -607,64 +538,6 @@ fn hide_hud_window(hwnd: isize, reason: &str, generation: u64) {
     ));
 }
 
-struct FindHudCtx<'a> {
-    pid: u32,
-    title: &'a [u16],
-    found: isize,
-}
-
-unsafe extern "system" fn enum_hud_window(hwnd: HWND, lparam: LPARAM) -> i32 {
-    let ctx = unsafe { &mut *(lparam as *mut FindHudCtx<'_>) };
-    let mut pid = 0u32;
-    unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
-    if pid != ctx.pid {
-        return 1; // continue
-    }
-    let mut buf = [0u16; 128];
-    let len = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
-    if len > 0 && len as usize == ctx.title.len() && buf[..len as usize] == *ctx.title {
-        ctx.found = hwnd as isize;
-        return 0; // stop
-    }
-    1
-}
-
-/// Find our HUD HWND without adding a `raw-window-handle` dependency: match
-/// the window title (`HUD_WINDOW_TITLE`, set by `CreateWindowExW` before the
-/// build closure runs) among this process' top-level windows. The title is
-/// unique to the HUD (the main window is "法环存档助手"). `FindWindowW` is a
-/// fallback for the unlikely case that `EnumWindows` yields nothing.
-fn find_hud_hwnd() -> Option<isize> {
-    let title: Vec<u16> = HUD_WINDOW_TITLE.encode_utf16().collect();
-    let pid = unsafe { GetCurrentProcessId() };
-    let mut ctx = FindHudCtx {
-        pid,
-        title: &title,
-        found: 0,
-    };
-    unsafe {
-        EnumWindows(
-            Some(enum_hud_window),
-            &mut ctx as *mut FindHudCtx<'_> as LPARAM,
-        );
-    }
-    if ctx.found != 0 {
-        return Some(ctx.found);
-    }
-    // Fallback: direct lookup by title, verified to belong to this process.
-    let mut wide = title.clone();
-    wide.push(0);
-    let h = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
-    if !h.is_null() {
-        let mut win_pid = 0u32;
-        unsafe { GetWindowThreadProcessId(h, &mut win_pid) };
-        if win_pid == pid {
-            return Some(h as isize);
-        }
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Message lifecycle
 // ---------------------------------------------------------------------------
@@ -750,7 +623,7 @@ fn show_message(cx: &mut App, title: String, subtitle: String, tone: HudTone) {
             create_hud_window(cx);
             return;
         }
-        let rect = hud_rect_physical();
+        let rect = hud_rect_physical(Some(hwnd));
         show_hud_window(hwnd, &rect);
         HUD.with(|cell| {
             let mut st = cell.borrow_mut();
@@ -821,7 +694,7 @@ fn arm_hide_timer(cx: &mut App, generation: u64) {
 }
 
 fn create_hud_window(cx: &mut App) {
-    let rect = hud_rect_physical();
+    let rect = hud_rect_physical(None);
     let scale = (rect.dpi as f32 / 96.0).max(0.5);
     // WindowOptions bounds are logical; the build closure also sets the exact
     // physical rectangle with SetWindowPos, like the spike.
@@ -865,8 +738,9 @@ fn create_hud_window(cx: &mut App) {
         // Build closure: runs on the GPUI main thread before the first draw.
         // Apply WS_EX_NOACTIVATE + WS_POPUP + TOPMOST immediately so the
         // first visible frame already has the right styles/geometry/text.
-        let hwnd = find_hud_hwnd();
-        let rect = hud_rect_physical();
+        let raw_hwnd = gracevault_app::desktop::window::main_hwnd_from_window(window);
+        let hwnd = (raw_hwnd != 0).then_some(raw_hwnd);
+        let rect = hud_rect_physical(hwnd);
         if let Some(h) = hwnd {
             apply_hud_win32(h, &rect);
         } else {

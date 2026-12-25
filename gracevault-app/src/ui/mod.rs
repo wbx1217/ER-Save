@@ -714,9 +714,3 @@ fn render_sr_status(app: &GraceApp, p: &Palette) -> Stateful<Div> {
         .text_color(p.text)
         .child(text)
 }
-
-// Keep the font constants referenced even when compact builds tree-shake.
-#[allow(dead_code)]
-fn _font_markers() -> (&'static str, &'static str) {
-    (FONT_UI, FONT_MONO)
-}

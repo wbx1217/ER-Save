@@ -80,7 +80,7 @@ mod reducer;
 #[cfg(test)]
 mod tests;
 
-pub use reducer::{reduce, render};
+pub use reducer::render;
 
 use query::date_key_label;
 use serde::{Deserialize, Serialize};

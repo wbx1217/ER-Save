@@ -12,7 +12,7 @@
 //! monotonic discernible surface elevation steps, and strict hue separation
 //! between Brand Gold, Warning Amber-Orange, Danger Crimson, and Success Emerald.
 
-use gpui_kit::{FontFallbacks, FontFeatures, Rgba, rgb, rgba};
+use gpui_kit::{FontFeatures, Rgba, rgb, rgba};
 use std::sync::Arc;
 
 /// Primary UI font (DirectWrite CJK + Latin balanced baseline).
@@ -21,22 +21,6 @@ pub const FONT_UI: &str = "Microsoft YaHei UI";
 pub const FONT_NUM: &str = "Segoe UI Variable";
 /// Monospace font for timestamps, byte sizes, SteamIDs, and hotkey badges.
 pub const FONT_MONO: &str = "Cascadia Mono";
-
-/// Explicit DirectWrite fallback chain for UI prose.
-pub fn font_fallbacks_ui() -> FontFallbacks {
-    FontFallbacks::from_fonts(vec![
-        "Segoe UI Variable".to_string(),
-        "Segoe UI".to_string(),
-    ])
-}
-
-/// Explicit DirectWrite fallback chain for monospace / tabular telemetry.
-pub fn font_fallbacks_mono() -> FontFallbacks {
-    FontFallbacks::from_fonts(vec![
-        "Consolas".to_string(),
-        "Microsoft YaHei UI".to_string(),
-    ])
-}
 
 /// OpenType tabular lining numerals (`tnum`) for crisp vertical column alignment.
 pub fn tabular_features() -> FontFeatures {
@@ -58,19 +42,12 @@ pub const TEXT_LG: f32 = 16.0;
 /// Tier 5 (20 px): hero build stats and empty-state display headings.
 pub const TEXT_XL: f32 = 20.0;
 
-pub const RADIUS_XS: f32 = 5.0;
-pub const RADIUS_SM: f32 = 7.0;
-pub const RADIUS_MD: f32 = 9.0;
-pub const RADIUS_LG: f32 = 12.0;
-
 /// 224 px sidebar; at `<= 1040` the shell collapses to a 68 px rail.
 pub const SIDEBAR_W: f32 = 224.0;
 pub const RAIL_W: f32 = 68.0;
 pub const RAIL_BREAKPOINT: f32 = 1040.0;
 pub const INSPECTOR_W: f32 = 328.0;
-pub const INSPECTOR_W_COMPACT: f32 = 308.0;
 pub const ROW_H: f32 = 68.0;
-pub const ROW_H_COMPACT: f32 = 56.0;
 pub const TITLEBAR_H: f32 = 32.0;
 /// Toast is centered at y=90 for normal height, 82 for compact (`<= 680`).
 pub const TOAST_TOP: f32 = 90.0;
@@ -152,7 +129,6 @@ mod primitive {
     pub const ALABASTER_100: u32 = 0xF6F4EF;
     pub const ALABASTER_150: u32 = 0xEFECE6;
     pub const ALABASTER_200: u32 = 0xE6E1D7;
-    pub const ALABASTER_250: u32 = 0xDDD7CB;
     pub const ALABASTER_300: u32 = 0xD3CCC0;
     pub const ALABASTER_500: u32 = 0x827A6E;
     pub const ALABASTER_600: u32 = 0x675F54;
@@ -239,10 +215,8 @@ pub struct Palette {
     pub focus_ring: Rgba,
     // Navigation & Segmented controls
     pub nav_active: Rgba,
-    pub nav_active_border: Rgba,
     pub nav_hover: Rgba,
     pub seg_bg: Rgba,
-    pub seg_strong_bg: Rgba,
     pub seg_thumb: Rgba,
     // Timeline rail
     pub timeline: Rgba,
@@ -274,14 +248,10 @@ pub struct Palette {
     pub toast_check: Rgba,
     // Hotkey badges
     pub kbd_bg: Rgba,
-    pub kbd_border: Rgba,
     pub kbd_text: Rgba,
     pub kbd_accent_bg: Rgba,
-    pub kbd_accent_border: Rgba,
     // Profile & Media
     pub profile_bg: Rgba,
-    pub avatar_bg: Rgba,
-    pub avatar_border: Rgba,
     pub thumb_bg: Rgba,
     pub media_overlay_bg: Rgba,
     pub media_overlay_fg: Rgba,
@@ -351,10 +321,8 @@ pub fn light() -> Palette {
         focus: rgb(GOLD_700),
         focus_ring: rgba(0x845D1240),
         nav_active: rgb(ALABASTER_50),
-        nav_active_border: rgb(ALABASTER_300),
         nav_hover: rgb(ALABASTER_200),
         seg_bg: rgb(ALABASTER_200),
-        seg_strong_bg: rgb(ALABASTER_250),
         seg_thumb: rgb(ALABASTER_0),
         timeline: rgb(ALABASTER_300),
         node_bg: rgb(ALABASTER_50),
@@ -379,13 +347,9 @@ pub fn light() -> Palette {
         toast_action: rgb(GOLD_250),
         toast_check: rgb(EMERALD_400),
         kbd_bg: rgb(ALABASTER_150),
-        kbd_border: rgb(ALABASTER_300),
         kbd_text: rgb(ALABASTER_600),
         kbd_accent_bg: rgba(0xFFFDF929),
-        kbd_accent_border: rgba(0xFFFDF93D),
         profile_bg: rgb(ALABASTER_50),
-        avatar_bg: rgb(GOLD_100),
-        avatar_border: rgb(GOLD_400),
         thumb_bg: rgb(ALABASTER_200),
         media_overlay_bg: rgba(0x141312BA),
         media_overlay_fg: rgb(OBSIDIAN_50),
@@ -434,10 +398,8 @@ pub fn dark() -> Palette {
         focus: rgb(GOLD_250),
         focus_ring: rgba(0xD6B46C47),
         nav_active: rgb(OBSIDIAN_750),
-        nav_active_border: rgb(OBSIDIAN_650),
         nav_hover: rgb(OBSIDIAN_800),
         seg_bg: rgb(OBSIDIAN_800),
-        seg_strong_bg: rgb(OBSIDIAN_850),
         seg_thumb: rgb(OBSIDIAN_700),
         timeline: rgb(OBSIDIAN_650),
         node_bg: rgb(OBSIDIAN_800),
@@ -462,13 +424,9 @@ pub fn dark() -> Palette {
         toast_action: rgb(GOLD_250),
         toast_check: rgb(EMERALD_400),
         kbd_bg: rgb(OBSIDIAN_750),
-        kbd_border: rgb(OBSIDIAN_650),
         kbd_text: rgb(OBSIDIAN_300),
         kbd_accent_bg: rgba(0x18151024),
-        kbd_accent_border: rgba(0x18151038),
         profile_bg: rgb(OBSIDIAN_800),
-        avatar_bg: rgb(GOLD_900),
-        avatar_border: rgb(GOLD_650),
         thumb_bg: rgb(OBSIDIAN_900),
         media_overlay_bg: rgba(0x141312C4),
         media_overlay_fg: rgb(OBSIDIAN_50),

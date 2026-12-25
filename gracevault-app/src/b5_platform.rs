@@ -66,15 +66,27 @@ fn game_picker_initial_dir(current: &str) -> Option<PathBuf> {
     Some(parent.to_path_buf())
 }
 
+fn explorer_exe_path() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+        .join("explorer.exe")
+}
+
+fn normalize_windows_path(path: &Path) -> PathBuf {
+    let abs = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    PathBuf::from(abs.to_string_lossy().replace('/', "\\"))
+}
+
 /// Build the single raw argument Explorer expects in order to select `path`:
 /// `/select,"<path>"`. The switch and the quoted path are passed as one raw
 /// argument because Explorer parses `/select,` itself rather than following
 /// the standard `CommandLineToArgvW` rules.
 fn explorer_select_arg(path: &Path) -> String {
-    let mut text = path.to_string_lossy().into_owned();
+    let mut text = path.to_string_lossy().replace('/', "\\");
     // Strip trailing separators so they cannot escape the closing quote, but
     // keep a drive root such as `C:\` intact.
-    let trimmed_len = text.trim_end_matches(|c| c == '\\' || c == '/').len();
+    let trimmed_len = text.trim_end_matches('\\').len();
     if trimmed_len > 0 && !text[..trimmed_len].ends_with(':') {
         text.truncate(trimmed_len);
     }
@@ -811,40 +823,45 @@ pub fn launch_game(path: &str) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::Shell::ShellExecuteW;
-        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-        // ShellExecuteW gets the file's own folder as its working directory.
-        // Resolve a relative `path` first so the file is still found after the
-        // child working directory changes to its parent.
+        // Resolve a relative `path` first so the file is still found after
+        // ShellExecuteW sets the child working directory to its parent.
         let file_path = std::path::absolute(raw).unwrap_or_else(|_| raw.to_path_buf());
-        let operation = wide_str("open");
-        let file = wide(file_path.as_os_str());
-        let working_dir = file_path
-            .parent()
-            .filter(|dir| !dir.as_os_str().is_empty())
-            .map(|dir| wide(dir.as_os_str()));
+        // Run ShellExecuteW on a dedicated STA thread so COM-backed targets
+        // (such as `.lnk` shortcuts) satisfy Microsoft's apartment requirement
+        // without colliding with GPUI's background executor threads.
+        run_picker_on_sta_thread(move || {
+            use windows_sys::Win32::UI::Shell::ShellExecuteW;
+            use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-        // SAFETY: all pointers are valid NUL-terminated UTF-16 buffers that
-        // outlive the call; the optional working-dir pointer is null when
-        // absent. ShellExecuteW neither waits for nor tracks the process.
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                operation.as_ptr(),
-                file.as_ptr(),
-                std::ptr::null(),
-                working_dir
-                    .as_ref()
-                    .map_or(std::ptr::null(), |dir| dir.as_ptr()),
-                SW_SHOWNORMAL,
-            )
-        };
-        let code = result as isize;
-        if code <= 32 {
-            return Err(shell_execute_error(code));
-        }
-        Ok(())
+            let _com = modern_dialog::ComApartmentGuard::init_sta();
+            let operation = wide_str("open");
+            let file = wide(file_path.as_os_str());
+            let working_dir = file_path
+                .parent()
+                .filter(|dir| !dir.as_os_str().is_empty())
+                .map(|dir| wide(dir.as_os_str()));
+
+            // SAFETY: all pointers are valid NUL-terminated UTF-16 buffers that
+            // outlive the call; the optional working-dir pointer is null when
+            // absent. ShellExecuteW neither waits for nor tracks the process.
+            let result = unsafe {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    operation.as_ptr(),
+                    file.as_ptr(),
+                    std::ptr::null(),
+                    working_dir
+                        .as_ref()
+                        .map_or(std::ptr::null(), |dir| dir.as_ptr()),
+                    SW_SHOWNORMAL,
+                )
+            };
+            let code = result as isize;
+            if code <= 32 {
+                return Err(shell_execute_error(code));
+            }
+            Ok(())
+        })
     }
     #[cfg(not(windows))]
     {
@@ -876,8 +893,9 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     }
     #[cfg(windows)]
     {
-        let mut command = std::process::Command::new("explorer.exe");
-        command.arg(path.as_os_str());
+        let normalized = normalize_windows_path(path);
+        let mut command = std::process::Command::new(explorer_exe_path());
+        command.arg(normalized.as_os_str());
         spawn_detached(&mut command).map_err(|e| format!("打开文件夹失败：{e}"))
     }
     #[cfg(not(windows))]
@@ -902,10 +920,11 @@ pub fn reveal_in_explorer(path: &Path) -> Result<(), String> {
         // would wrap the switch in the wrong place. Windows paths cannot
         // contain a double quote, and `explorer_select_arg` strips trailing
         // separators so they cannot escape the closing quote.
-        let mut command = std::process::Command::new("explorer.exe");
+        let normalized = normalize_windows_path(path);
+        let mut command = std::process::Command::new(explorer_exe_path());
         // `raw_arg` takes `&mut self` and returns `&mut Command`; the returned
         // borrow is intentionally discarded after mutating `command` in place.
-        command.raw_arg(explorer_select_arg(path));
+        command.raw_arg(explorer_select_arg(&normalized));
         spawn_detached(&mut command).map_err(|e| format!("在资源管理器中显示失败：{e}"))
     }
     #[cfg(not(windows))]
@@ -1031,6 +1050,16 @@ mod tests {
         assert_eq!(
             explorer_select_arg(Path::new(r"D:\vault\export\a b.sl2")),
             r#"/select,"D:\vault\export\a b.sl2""#
+        );
+        assert_eq!(
+            explorer_select_arg(Path::new("D:/vault/export/a b.sl2")),
+            r#"/select,"D:\vault\export\a b.sl2""#
+        );
+        let exe = explorer_exe_path();
+        assert!(exe.is_absolute(), "explorer path must be absolute: {exe:?}");
+        assert_eq!(
+            exe.file_name().and_then(|s| s.to_str()),
+            Some("explorer.exe")
         );
     }
 

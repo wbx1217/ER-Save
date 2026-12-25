@@ -100,8 +100,6 @@ pub enum DesktopEvent {
         /// Unix epoch milliseconds captured in the callback.
         at_ms: u64,
     },
-    /// Force show + activate the main window (reserved; not emitted by default).
-    TrayShow,
     /// Tray menu `显示主窗口` / `隐藏主窗口`: toggle based on the real window
     /// state (the label is `TrayView.show_label`, which follows the visibility
     /// the lead passes to `TrayController::update`).
@@ -123,9 +121,6 @@ pub enum DesktopEvent {
     TrayLeftClick,
     /// A second process signalled the single-instance wake event.
     SecondInstance,
-    /// Reserved tray build failure event (see module docs: `new` returns `Err`
-    /// synchronously and does not also emit this, to avoid double warnings).
-    TrayBuildFailed(String),
 }
 
 impl DesktopEvent {
@@ -133,7 +128,6 @@ impl DesktopEvent {
     pub fn kind(&self) -> &'static str {
         match self {
             DesktopEvent::Hotkey { .. } => "Hotkey",
-            DesktopEvent::TrayShow => "TrayShow",
             DesktopEvent::TrayToggle => "TrayToggle",
             DesktopEvent::TraySave => "TraySave",
             DesktopEvent::TrayStarSave => "TrayStarSave",
@@ -141,7 +135,6 @@ impl DesktopEvent {
             DesktopEvent::TrayQuit => "TrayQuit",
             DesktopEvent::TrayLeftClick => "TrayLeftClick",
             DesktopEvent::SecondInstance => "SecondInstance",
-            DesktopEvent::TrayBuildFailed(_) => "TrayBuildFailed",
         }
     }
 }
@@ -186,7 +179,7 @@ mod tests {
     fn channel_drain_is_fifo_and_non_blocking() {
         let (tx, rx) = desktop_channel();
         assert!(drain_events(&rx).is_empty());
-        tx.send(DesktopEvent::TrayShow).unwrap();
+        tx.send(DesktopEvent::TrayLeftClick).unwrap();
         tx.send(DesktopEvent::TraySave).unwrap();
         tx.send(DesktopEvent::TrayRecent {
             profile_key: ("76561198000004970".into(), "ER0000.sl2".into()),
@@ -197,7 +190,7 @@ mod tests {
         tx.send(DesktopEvent::TrayQuit).unwrap();
         let events = drain_events(&rx);
         assert_eq!(events.len(), 4);
-        assert_eq!(events[0], DesktopEvent::TrayShow);
+        assert_eq!(events[0], DesktopEvent::TrayLeftClick);
         assert_eq!(events[1], DesktopEvent::TraySave);
         assert_eq!(
             events[2],

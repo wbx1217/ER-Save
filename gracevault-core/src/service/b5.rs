@@ -159,11 +159,28 @@ impl AppService {
         dest_dir: &Path,
         overwrite: bool,
     ) -> Result<ExportOutcome, ServiceError> {
-        // Hold the service lock for the whole (short) operation so the record,
-        // snapshot bytes and live-path set are consistent with each other.
-        let inner = lock_inner(&self.inner);
-        let record = load_export_record(&inner, snapshot_id)?;
-        let final_path = plan_export_target(&inner, &record, dest_dir)?;
+        // Hold the service lock only while validating against the vault/live-save
+        // view and reading the snapshot bytes; disk I/O into the external target
+        // directory runs unlocked so slow drives never block UI/hotkeys/auto-backup.
+        let (record, final_path, bytes) = {
+            let inner = lock_inner(&self.inner);
+            let record = load_export_record(&inner, snapshot_id)?;
+            let final_path = plan_export_target(&inner, &record, dest_dir)?;
+
+            // Read + fully verify the snapshot bytes (storage re-checks the BLAKE3
+            // hash against the index). The source is only ever read.
+            let bytes = snapshot_bytes_for(&inner, snapshot_id, "导出")?;
+            let bytes_hash = blake3::hash(&bytes).to_hex().to_string();
+            if !bytes_hash.eq_ignore_ascii_case(&record.raw_hash) {
+                return Err(ServiceError::new(
+                    ErrorKind::SnapshotCorrupt,
+                    format!(
+                        "导出失败：快照 #{snapshot_id} 的原始数据与记录中的 BLAKE3 不一致，已中止导出，未写入任何文件"
+                    ),
+                ));
+            }
+            (record, final_path, bytes)
+        };
 
         // Make sure the destination directory exists (never creates anything
         // inside the save root: that path was rejected above).
@@ -220,19 +237,6 @@ impl AppService {
                     ),
                 ))
             }
-        }
-
-        // Read + fully verify the snapshot bytes (storage re-checks the BLAKE3
-        // hash against the index). The source is only ever read.
-        let bytes = snapshot_bytes_for(&inner, snapshot_id, "导出")?;
-        let bytes_hash = blake3::hash(&bytes).to_hex().to_string();
-        if !bytes_hash.eq_ignore_ascii_case(&record.raw_hash) {
-            return Err(ServiceError::new(
-                ErrorKind::SnapshotCorrupt,
-                format!(
-                    "导出失败：快照 #{snapshot_id} 的原始数据与记录中的 BLAKE3 不一致，已中止导出，未写入任何文件"
-                ),
-            ));
         }
 
         // Unique temp file in the same directory (same volume → rename is atomic).
@@ -319,31 +323,20 @@ impl AppService {
             ));
         }
         let overwritten = existed_now;
-        if existed_now {
-            // Windows `rename` does not replace an existing destination, so the
-            // existing export copy is removed first (only the export copy; live
-            // saves and anything inside the save root were rejected above).
-            if let Err(e) = fs::remove_file(&final_path) {
-                return Err(ServiceError::new(
-                    ErrorKind::Io,
-                    format!(
-                        "导出失败：无法替换目标目录中已有的同名文件（{}）：{e}；已清理临时文件，原有同名文件保持不变",
-                        final_path.display()
-                    ),
-                ));
-            }
-        }
+        // On Windows `std::fs::rename` calls MoveFileExW(MOVEFILE_REPLACE_EXISTING),
+        // so renaming directly preserves the existing file if the rename fails
+        // (e.g. AV lock on the temp file or read-only destination).
         if let Err(e) = fs::rename(&tmp_path, &final_path) {
+            let action = if existed_now {
+                "无法替换目标目录中已有的同名文件"
+            } else {
+                "无法将临时文件重命名为目标文件"
+            };
             return Err(ServiceError::new(
                 ErrorKind::Io,
                 format!(
-                    "导出失败：无法将临时文件重命名为目标文件 {}：{e}；已清理临时文件{}",
+                    "导出失败：{action} {}：{e}；已清理临时文件，原目标文件保持不变",
                     final_path.display(),
-                    if existed_now {
-                        "（原同名文件已被移除，目标位置可能不存在）"
-                    } else {
-                        "，目标文件未写入"
-                    }
                 ),
             ));
         }
@@ -481,7 +474,7 @@ pub fn resolve_launch_target_with<F>(configured: &str, detect: F) -> Result<Stri
 where
     F: FnOnce() -> Option<PathBuf>,
 {
-    let cleaned = clean_launch_input(configured);
+    let cleaned = crate::storage::normalize_launch_path_value(configured);
     let candidate: Option<PathBuf> = if cleaned.is_empty() {
         detect()
     } else {
@@ -500,31 +493,6 @@ where
         ));
     }
     Ok(path.to_string_lossy().to_string())
-}
-
-/// Trim whitespace and strip wrapping double/single quotes (repeatedly, so
-/// `  "C:\path\game.exe"  ` and `" 'path' "` both normalize).
-fn clean_launch_input(raw: &str) -> String {
-    let mut s = raw.trim();
-    loop {
-        let before = s;
-        s = s.trim();
-        let bytes = s.as_bytes();
-        if bytes.len() >= 2 {
-            let first = bytes[0];
-            let last = bytes[bytes.len() - 1];
-            if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
-                // ASCII quote bytes are one byte each, so slicing stays on char
-                // boundaries.
-                s = &s[1..s.len() - 1];
-            }
-        }
-        s = s.trim();
-        if s == before {
-            break;
-        }
-    }
-    s.to_string()
 }
 
 // ---------------------------------------------------------------------------

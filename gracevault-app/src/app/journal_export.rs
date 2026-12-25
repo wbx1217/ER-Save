@@ -327,16 +327,6 @@ impl GraceApp {
         cx.notify();
     }
 
-    /// Alias used by older call sites / docs: same as [`Self::act_export_selected`].
-    #[allow(dead_code)]
-    pub fn act_open_export_for_selected(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.act_export_selected(window, cx);
-    }
-
     /// US-56: `取消` / `×` / Esc in the overwrite confirmation: cancel only the
     /// export, leaving the detail page and snapshot untouched.
     pub fn act_export_confirm_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {

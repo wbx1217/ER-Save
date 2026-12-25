@@ -50,11 +50,7 @@ fn inherited_icon(name: IconName, size: f32) -> AnyElement {
     Icon::new(name).with_size(px(size)).into_any_element()
 }
 
-/// Outer focus ring used by the compact sidebar controls (2 px focus outline).
-fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
-    let color: Hsla = color.into();
-    vec![BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.))]
-}
+use crate::ui::focus_ring;
 
 fn soft_shadow(p: &Palette) -> BoxShadow {
     BoxShadow::new(px(0.), px(1.), p.shadow_soft.into()).blur_radius(px(2.))

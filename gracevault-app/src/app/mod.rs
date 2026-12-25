@@ -12,7 +12,7 @@ mod workers;
 
 use crate::ui;
 use gracevault_app::desktop;
-use gracevault_app::model::{AppModel, AppState, Busy, ToastTone};
+use gracevault_app::model::{format_hhmm as short_time, AppModel};
 use gracevault_app::theme::{self, Palette, ThemeChoice};
 use gracevault_core::desktop::{F9Timer, TrayView};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -80,8 +80,6 @@ enum FocusAfter {
     LightboxClose,
     JournalClose,
     ExportCancel,
-    #[allow(dead_code)]
-    Root,
 }
 
 pub struct GraceApp {
@@ -117,6 +115,8 @@ pub struct GraceApp {
     /// their own background task (not `state.busy`); count them so exit waits
     /// for the write and F9/recent do not race it.
     pub quick_saves_in_flight: usize,
+    /// True while the hourly expired-recycle-bin cleanup task is running.
+    pub cleanup_in_flight: bool,
     /// True while a native `GetOpenFileNameW` launcher picker is open on a
     /// dedicated STA thread (guards against duplicate opens and close races).
     pub game_path_browsing: bool,
@@ -331,6 +331,7 @@ impl GraceApp {
             main_hwnd: 0,
             last_tray_view: None,
             quick_saves_in_flight: 0,
+            cleanup_in_flight: false,
             game_path_browsing: false,
             settings_tab: 0,
             profile_menu_seq: 0,
@@ -655,7 +656,6 @@ impl GraceApp {
                     FocusAfter::LightboxClose => window.focus(&this.focus.lightbox_close, cx),
                     FocusAfter::JournalClose => window.focus(&this.focus.journal_close, cx),
                     FocusAfter::ExportCancel => window.focus(&this.focus.export_cancel, cx),
-                    FocusAfter::Root => window.focus(&this.focus.root, cx),
                 }
                 cx.notify();
             });
@@ -664,17 +664,6 @@ impl GraceApp {
     }
 
 }
-
-fn short_time(secs: i64) -> String {
-    use chrono::Local;
-    use chrono::TimeZone as _;
-    Local
-        .timestamp_opt(secs, 0)
-        .single()
-        .map(|d| d.format("%H:%M").to_string())
-        .unwrap_or_else(|| "--:--".to_string())
-}
-
 
 impl Render for GraceApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -700,20 +689,4 @@ impl Render for GraceApp {
         }
         ui::render(self, window, cx)
     }
-}
-
-/// A tiny helper for UI modules that need the current busy label.
-#[allow(dead_code)]
-pub fn busy_label(state: &AppState) -> &'static str {
-    state.busy.label()
-}
-
-#[allow(dead_code)]
-pub fn busy_is_restore(state: &AppState) -> bool {
-    matches!(state.busy, Busy::Restoring | Busy::UndoingRestore)
-}
-
-#[allow(dead_code)]
-pub fn toast_tone_is_error(tone: ToastTone) -> bool {
-    tone == ToastTone::Error
 }

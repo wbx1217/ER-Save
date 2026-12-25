@@ -53,11 +53,6 @@ pub fn test_hook_env(_name: &str) -> Option<String> {
     None
 }
 
-/// Convenience helper for boolean test-only environment hooks (`=1`).
-pub fn test_hook_enabled(name: &str) -> bool {
-    test_hook_env(name).as_deref() == Some("1")
-}
-
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MessageBoxW, MB_ICONERROR, MB_OK, SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW,
@@ -212,26 +207,58 @@ const THUMBNAIL_MAX_SOURCE_PIXELS: i64 = 40_000_000;
 /// no real game was launched. Sandbox evidence uses a fake foreground window
 /// whose process image is named `eldenring.exe`; see
 /// `migration/spike/b3-hud/RESULTS.md`.
+#[cfg(windows)]
+fn capture_with_timeout_guarded<F>(
+    flag: &'static std::sync::atomic::AtomicBool,
+    timeout: std::time::Duration,
+    work: F,
+) -> Option<Vec<u8>>
+where
+    F: FnOnce() -> Option<Vec<u8>> + Send + 'static,
+{
+    use std::sync::atomic::Ordering;
+
+    struct InFlightGuard(&'static std::sync::atomic::AtomicBool);
+    impl Drop for InFlightGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+
+    if flag
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return None;
+    }
+    let guard = InFlightGuard(flag);
+    // Run the blocking GDI work off-thread so a hung/stalled game window
+    // can never stall the auto-backup worker past `timeout` or pile up threads.
+    let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Vec<u8>>>(1);
+    let spawned = std::thread::Builder::new()
+        .name("gv-thumbnail".into())
+        .spawn(move || {
+            let _in_flight = guard;
+            let _panic_guard = SuppressPanicHookGuard::enter();
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).unwrap_or(None);
+            let _ = tx.send(result);
+        });
+    if spawned.is_err() {
+        return None;
+    }
+    rx.recv_timeout(timeout).ok().flatten()
+}
+
 pub fn capture_game_thumbnail() -> Option<Vec<u8>> {
     #[cfg(windows)]
     {
-        // Run the blocking GDI work off-thread so a hung/stalled game window
-        // can never stall the auto-backup worker past THUMBNAIL_TIMEOUT_MS.
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Option<Vec<u8>>>(1);
-        let spawned = std::thread::Builder::new()
-            .name("gv-thumbnail".into())
-            .spawn(move || {
-                let _guard = SuppressPanicHookGuard::enter();
-                let result =
-                    std::panic::catch_unwind(capture_game_thumbnail_sync).unwrap_or(None);
-                let _ = tx.send(result);
-            });
-        if spawned.is_err() {
-            return None;
-        }
-        rx.recv_timeout(std::time::Duration::from_millis(THUMBNAIL_TIMEOUT_MS))
-            .ok()
-            .flatten()
+        static CAPTURE_IN_FLIGHT: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        capture_with_timeout_guarded(
+            &CAPTURE_IN_FLIGHT,
+            std::time::Duration::from_millis(THUMBNAIL_TIMEOUT_MS),
+            capture_game_thumbnail_sync,
+        )
     }
     #[cfg(not(windows))]
     {
@@ -556,7 +583,6 @@ mod tests {
     #[test]
     fn test_hook_env_returns_none_for_unset_var() {
         assert_eq!(test_hook_env("GV_NONEXISTENT_HOOK_TEST_KEY_99999"), None);
-        assert!(!test_hook_enabled("GV_NONEXISTENT_HOOK_TEST_KEY_99999"));
     }
 
     // -- B3 thumbnail helpers (pure; no real game window required) ----------
@@ -767,5 +793,57 @@ mod tests {
             capture_game_hwnd_for_test(hwnd).is_none(),
             "a non-game window must never be captured"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn capture_guard_rejects_overlapping_stalled_calls_and_recovers() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Condvar, Mutex};
+        use std::time::Duration;
+
+        static FLAG: AtomicBool = AtomicBool::new(false);
+        let release = Arc::new((Mutex::new(false), Condvar::new()));
+        let release_bg = Arc::clone(&release);
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_bg = Arc::clone(&calls);
+
+        let first = capture_with_timeout_guarded(&FLAG, Duration::from_millis(20), move || {
+            calls_bg.fetch_add(1, Ordering::SeqCst);
+            let (lock, cv) = &*release_bg;
+            let mut done = lock.lock().unwrap();
+            while !*done {
+                done = cv.wait(done).unwrap();
+            }
+            Some(vec![1, 2, 3])
+        });
+        assert!(first.is_none(), "stalled capture should time out");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Second call while first worker is still stuck must return immediately without spawning.
+        let calls_bg2 = Arc::clone(&calls);
+        let second = capture_with_timeout_guarded(&FLAG, Duration::from_millis(20), move || {
+            calls_bg2.fetch_add(1, Ordering::SeqCst);
+            Some(vec![4, 5, 6])
+        });
+        assert!(second.is_none());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Unblock the stalled worker and wait briefly for its RAII guard to clear FLAG.
+        {
+            let (lock, cv) = &*release;
+            *lock.lock().unwrap() = true;
+            cv.notify_all();
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while FLAG.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!FLAG.load(Ordering::Acquire));
+
+        let third = capture_with_timeout_guarded(&FLAG, Duration::from_millis(200), || {
+            Some(vec![7, 8, 9])
+        });
+        assert_eq!(third, Some(vec![7, 8, 9]));
     }
 }

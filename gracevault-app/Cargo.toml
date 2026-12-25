@@ -1,6 +1,6 @@
 [package]
 name = "gracevault-app"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "ER-Save — 法环存档管理 (GPUI single-shell)"
 build = "build.rs"
@@ -43,13 +43,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Storage_Xps",
     "Win32_System_Threading",
-    "Win32_System_Registry",
-    "Win32_System_Diagnostics_Debug",
-    # B4: single-instance kernel objects, tray/notification area, keyboard
-    # translation, and window activation helpers.
-    "Win32_Security",
+    # B4: single-instance kernel objects, tray/notification area,
+    # and window activation helpers.
     "Win32_UI_Shell",
-    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_LibraryLoader",
     # B5: native folder picker (SHBrowseForFolderW + BROWSEINFOW/BFFM_* via
     # Shell_Common) and COM apartment init for the new-style folder dialog;

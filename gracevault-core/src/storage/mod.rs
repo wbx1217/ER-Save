@@ -368,7 +368,7 @@ pub fn is_vanilla_save_filename(filename: &str) -> bool {
 }
 
 /// Trim whitespace and repeatedly strip matching outer double/single quotes.
-fn normalize_launch_path_value(raw: &str) -> String {
+pub fn normalize_launch_path_value(raw: &str) -> String {
     let mut s = raw.trim();
     loop {
         let before = s;

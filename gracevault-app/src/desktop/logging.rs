@@ -46,6 +46,7 @@ struct LogState {
     old_path: PathBuf,
     file: Option<File>,
     size: u64,
+    next_rotate_at: u64,
     version: String,
 }
 
@@ -97,6 +98,7 @@ pub fn init(log_dir: &Path, version: &str) -> Result<(), String> {
         old_path,
         file: Some(file),
         size,
+        next_rotate_at: MAX_LOG_BYTES,
         version: version_clean,
     });
     // Header is written through the normal path so it also honours rotation
@@ -157,7 +159,7 @@ pub fn log(event: &str, detail: &str) {
 
 fn append_line(st: &mut LogState, bytes: &[u8]) -> std::io::Result<()> {
     let len = bytes.len() as u64;
-    if st.size > 0 && st.size.saturating_add(len) > MAX_LOG_BYTES {
+    if st.size > 0 && st.size.saturating_add(len) > st.next_rotate_at {
         rotate(st);
     }
     if st.file.is_none() {
@@ -188,10 +190,12 @@ fn rotate(st: &mut LogState) {
     st.file = None;
     let had_active = st.size > 0;
     if had_active {
-        let _ = fs::remove_file(&st.old_path);
+        // Rename directly (replaces `.old` atomically on Windows) so a locked
+        // active log never destroys the previous generation first.
         if fs::rename(&st.path, &st.old_path).is_err() {
             // Rename failed (e.g. another process holds the file): keep
-            // appending to the existing file rather than losing lines.
+            // appending and back off the next rotation attempt to avoid
+            // thrashing close/rename/reopen on every single log line.
             st.file = OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -200,6 +204,7 @@ fn rotate(st: &mut LogState) {
             if let Ok(meta) = fs::metadata(&st.path) {
                 st.size = meta.len();
             }
+            st.next_rotate_at = st.size.saturating_add(64 * 1024);
             return;
         }
     }
@@ -209,6 +214,7 @@ fn rotate(st: &mut LogState) {
         .open(&st.path)
         .ok();
     st.size = 0;
+    st.next_rotate_at = MAX_LOG_BYTES;
 }
 
 fn timestamp() -> String {
@@ -571,5 +577,49 @@ mod tests {
         assert!(!text.contains("after: must not"));
         // The file handle is closed, so the temp dir can be removed.
         fs::remove_dir_all(&dir).expect("temp log dir must be removable after shutdown");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_rotation_preserves_old_log_and_backs_off() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let _serial = serial();
+        let dir = temp_dir("rotate-locked");
+        let cleanup = Cleanup(dir.clone());
+        let active = dir.join(LOG_FILE_NAME);
+        let old = dir.join(LOG_OLD_FILE_NAME);
+        init(&dir, "1.0").unwrap();
+        fs::write(&old, b"precious-old-history").unwrap();
+        // Hold active log open without FILE_SHARE_DELETE (4) so rename fails on Windows.
+        let _lock = OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&active)
+            .unwrap();
+        {
+            let mut guard = state().lock().unwrap();
+            let st = guard.as_mut().unwrap();
+            st.size = MAX_LOG_BYTES;
+        }
+        log("locked", "first line crossing 1 MiB");
+        assert_eq!(
+            fs::read(&old).unwrap(),
+            b"precious-old-history",
+            ".old must survive a failed rename"
+        );
+        let next_at = {
+            let guard = state().lock().unwrap();
+            let st = guard.as_ref().unwrap();
+            assert!(st.next_rotate_at > st.size, "rotation must back off");
+            st.next_rotate_at
+        };
+        log("locked", "second line stays inside backoff");
+        {
+            let guard = state().lock().unwrap();
+            assert_eq!(guard.as_ref().unwrap().next_rotate_at, next_at);
+        }
+        drop(_lock);
+        drop(cleanup);
     }
 }

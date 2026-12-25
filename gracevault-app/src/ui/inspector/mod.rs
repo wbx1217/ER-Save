@@ -18,7 +18,7 @@ use crate::ui::focus_ring;
 use crate::ui::widgets::{self, ButtonVariant};
 use chrono::{Datelike, Local, TimeZone, Weekday};
 use gracevault_app::theme::{
-    FONT_MONO, FONT_NUM, FONT_UI, Palette, TEXT_BASE, TEXT_SM, TEXT_XL, tabular_features,
+    FONT_MONO, FONT_NUM, Palette, TEXT_BASE, TEXT_SM, TEXT_XL, tabular_features,
 };
 use gracevault_app::model::{category_label, Inspector, SnapshotRecord};
 use gpui_kit::assets::IconName;
@@ -47,9 +47,7 @@ fn weekday_zh(day: Weekday) -> &'static str {
 
 /// Local `HH:MM` for a UTC-seconds timestamp (`--:--` when invalid).
 pub(crate) fn hhmm(secs: i64) -> String {
-    local_dt(secs)
-        .map(|d| d.format("%H:%M").to_string())
-        .unwrap_or_else(|| "--:--".to_string())
+    gracevault_app::model::format_hhmm(secs)
 }
 
 /// Local `YYYY年M月D日 · 周X` for the prominent inspector header.
@@ -169,69 +167,7 @@ pub(crate) fn panel_inner_h(window: &Window, compact_w: bool, compact_h: bool) -
 // Shared button builders
 // ---------------------------------------------------------------------------
 
-fn button_colors(
-    variant: ButtonVariant,
-    p: &Palette,
-    enabled: bool,
-) -> (Rgba, Rgba, Rgba, Rgba, Rgba, Rgba, FontWeight) {
-    // (bg, hover_bg, fg, hover_fg, border, hover_border, weight)
-    let (bg, hover_bg, fg, hover_fg, border, hover_border, weight) = match variant {
-        ButtonVariant::Primary => (
-            p.accent,
-            p.accent_hover,
-            p.on_accent,
-            p.on_accent,
-            p.accent,
-            p.accent_hover,
-            FontWeight::SEMIBOLD,
-        ),
-        ButtonVariant::Quiet => (
-            p.surface,
-            p.surface2,
-            p.text2,
-            p.text,
-            p.line,
-            p.line_strong,
-            FontWeight::MEDIUM,
-        ),
-        ButtonVariant::Soft => (
-            p.surface2,
-            p.hover,
-            p.text2,
-            p.text,
-            p.line,
-            p.line_strong,
-            FontWeight::MEDIUM,
-        ),
-        ButtonVariant::DangerOutline => (
-            p.surface,
-            p.danger_soft,
-            p.danger,
-            p.danger,
-            p.danger_border,
-            p.danger,
-            FontWeight::MEDIUM,
-        ),
-        ButtonVariant::DangerFill => (
-            p.danger_fill,
-            p.danger_fill_hover,
-            p.danger_on,
-            p.danger_on,
-            p.danger_fill,
-            p.danger_fill_hover,
-            FontWeight::SEMIBOLD,
-        ),
-    };
-    if enabled {
-        (bg, hover_bg, fg, hover_fg, border, hover_border, weight)
-    } else {
-        (p.surface2, p.surface2, p.text3, p.text3, p.line, p.line, weight)
-    }
-}
-
-/// Single-layer rounded action button so hover, active, border, and focus ring
-/// all follow the same 9 px radius cleanly (no square outer overhang). Callers
-/// chain `.flex_grow(...)`, `.track_focus(...)`, `.tab_stop(...)`, etc.
+/// Shared rounded action button (delegates to [`widgets::button`]).
 pub(crate) fn action_button(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
@@ -242,57 +178,7 @@ pub(crate) fn action_button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    let (bg, hover_bg, fg, hover_fg, border, hover_border, weight) =
-        button_colors(variant, p, enabled);
-    let focus_c = p.focus;
-    let is_quiet = matches!(variant, ButtonVariant::Quiet);
-    let needs_border = matches!(variant, ButtonVariant::Quiet | ButtonVariant::DangerOutline);
-    let active_quiet_bg = p.hover;
-    let mut btn = div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.to_string())
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap(px(6.))
-        .h(px(height))
-        .px(px(10.))
-        .rounded(px(9.))
-        .when(needs_border, |d| d.border_1().border_color(border))
-        .bg(bg)
-        .text_size(px(TEXT_SM))
-        .font_family(FONT_UI)
-        .font_weight(weight)
-        .text_color(fg)
-        .flex_shrink_0()
-        .min_w(px(0.))
-        .when(enabled, move |d| {
-            d.cursor_pointer()
-                .hover(move |s| {
-                    let s = s.bg(hover_bg).text_color(hover_fg);
-                    if needs_border {
-                        s.border_color(hover_border)
-                    } else {
-                        s
-                    }
-                })
-                .active(move |s| {
-                    if is_quiet {
-                        s.bg(active_quiet_bg)
-                    } else {
-                        s.opacity(0.84)
-                    }
-                })
-                .focus_visible(move |s| s.shadow(focus_ring(focus_c)))
-                .on_click(on_click)
-        })
-        .when(!enabled, |d| d.opacity(0.55).cursor_default());
-    if let Some(icon) = icon {
-        btn = btn.child(widgets::icon_el(icon, 14., fg));
-    }
-    btn.child(div().whitespace_nowrap().child(label))
+    widgets::button(id, label, icon, variant, p, height, enabled, on_click)
 }
 
 /// Square icon-only button (close X, etc.). Callers add focus tracking and

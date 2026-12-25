@@ -13,6 +13,9 @@ impl AppModel {
     /// page (Detail), cancels note editing and closes the lightbox. Returns
     /// `true` when the view kind actually changed.
     pub fn set_view(&mut self, kind: ViewKind) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let changed = self.state.view.kind != kind;
         if changed {
             if kind == ViewKind::Recycle {
@@ -34,7 +37,7 @@ impl AppModel {
 
     /// Switch the type tab (`All` / `Starred` only; ignored in the recycle bin).
     pub fn set_type_filter(&mut self, filter: TypeFilter) -> bool {
-        if self.state.view.kind == ViewKind::Recycle {
+        if self.state.busy.is_restore() || self.state.view.kind == ViewKind::Recycle {
             return false;
         }
         let changed = self.state.view.filter != filter;
@@ -51,6 +54,9 @@ impl AppModel {
     /// Replace the search query (resets to page 0 when it changes; the reducer
     /// matches title/note/character/location/aliases/#seq/date/time/category).
     pub fn set_query(&mut self, query: impl Into<String>) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let query = query.into();
         let changed = self.state.view.query != query;
         let out = self
@@ -65,6 +71,9 @@ impl AppModel {
 
     /// Clear the search query (resets to page 0 when it was non-empty).
     pub fn clear_search(&mut self) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let changed = !self.state.view.query.is_empty();
         let out = self
             .state
@@ -78,6 +87,9 @@ impl AppModel {
 
     /// Jump to a 0-based page (clamped by the reducer).
     pub fn set_page(&mut self, page: usize) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let before = self.state.output.page_info.page;
         let out = self
             .state
@@ -90,6 +102,9 @@ impl AppModel {
     }
 
     pub fn next_page(&mut self) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let before = self.state.output.page_info.page;
         let out = self
             .state
@@ -102,6 +117,9 @@ impl AppModel {
     }
 
     pub fn prev_page(&mut self) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let before = self.state.output.page_info.page;
         let out = self
             .state
@@ -117,6 +135,9 @@ impl AppModel {
     /// are rejected, mirroring the reducer). Closes note editing, the lightbox
     /// and any inspector page. Returns `true` when `id` is on the current page.
     pub fn select(&mut self, id: i64) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let ok = self.state.view.select(&self.state.view_inputs, id);
         if ok {
             let out = self.state.view.reconcile(&self.state.view_inputs);
@@ -138,7 +159,7 @@ impl AppModel {
     /// `false` without mutating state when empty, `delta == 0`, or already at
     /// the boundary.
     pub fn select_adjacent(&mut self, delta: isize) -> bool {
-        if delta == 0 || self.state.output.items.is_empty() {
+        if self.state.busy.is_restore() || delta == 0 || self.state.output.items.is_empty() {
             return false;
         }
         let (changed, out) = self
@@ -158,7 +179,7 @@ impl AppModel {
     /// (`first == false`, `End`) item on the current visible page. Returns
     /// `false` when the page is empty or that item is already selected.
     pub fn select_page_edge(&mut self, first: bool) -> bool {
-        if self.state.output.items.is_empty() {
+        if self.state.busy.is_restore() || self.state.output.items.is_empty() {
             return false;
         }
         let (changed, out) = self
@@ -228,7 +249,7 @@ impl AppModel {
     /// recycle rows -> `Recycle`), clearing query/filter and jumping to its
     /// page. Returns `false` for an unknown id (state untouched).
     pub fn reveal(&mut self, id: i64) -> bool {
-        if self.record(id).is_none() {
+        if self.state.busy.is_restore() || self.record(id).is_none() {
             return false;
         }
         let out = self.state.view.reveal(&self.state.view_inputs, id);
@@ -242,6 +263,9 @@ impl AppModel {
     /// the reducer then selects the newest row (first item). Used for reset /
     /// profile-switch semantics.
     pub fn reset_empty(&mut self) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         self.state.view = ViewState::default();
         let out = self.state.view.reconcile(&self.state.view_inputs);
         self.state.output = out;
@@ -259,6 +283,9 @@ impl AppModel {
     /// `id` (or the newest row when the id is missing). Closes transient UI.
     /// Returns `true` when `id` is the effective selection.
     pub fn show_saved(&mut self, id: i64) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let out = self.state.view.show_saved(&self.state.view_inputs, id);
         self.state.output = out;
         self.clear_transient();
@@ -270,6 +297,9 @@ impl AppModel {
     /// clears query/filter, page 0, closes transient UI. Returns `true` when
     /// `id` is the effective selection.
     pub fn show_in_recycle(&mut self, id: i64) -> bool {
+        if self.state.busy.is_restore() {
+            return false;
+        }
         let out = self
             .state
             .view

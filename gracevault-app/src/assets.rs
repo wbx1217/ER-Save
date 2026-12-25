@@ -1,6 +1,6 @@
 //! Minimal embedded SVG icon source for ER-Save.
 //!
-//! Embeds ONLY the exact 28 Lucide SVG icons used by ER-Save (and GPUI Input)
+//! Embeds ONLY the exact 30 Lucide SVG icons used by ER-Save (and GPUI Input)
 //! via `icon_assets!`, dropping both `AllAssets` (1,830+ icons) and default
 //! `Assets` (107+ icons) so LTO dead-strips all unused SVG bytes from `.rdata`.
 
@@ -17,7 +17,6 @@ gpui_kit::assets::icon_assets!(
         ChevronLeft,
         ChevronRight,
         CircleAlert,
-        CircleX,
         Expand,
         FolderOpen,
         Gamepad2,

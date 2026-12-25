@@ -162,18 +162,31 @@ impl GraceApp {
                 cx.background_executor()
                     .timer(Duration::from_secs(3600))
                     .await;
+                let can_run = this
+                    .update(cx, |this, _| {
+                        if this.write_in_flight() || this.pending_exit {
+                            return false;
+                        }
+                        this.cleanup_in_flight = true;
+                        true
+                    })
+                    .unwrap_or(false);
+                if !can_run {
+                    continue;
+                }
                 let svc = service.clone();
                 let result = cx
                     .background_executor()
                     .spawn(async move { svc.cleanup_expired() })
                     .await;
-                let keep = this.update(cx, |this, cx| {
+                let keep = this.update_in(cx, |this, window, cx| {
+                    this.cleanup_in_flight = false;
                     match result {
                         Ok(purged) => {
                             if purged > 0 {
                                 let _ = this.model.reload();
                             }
-                            this.after_change_no_window(cx);
+                            this.after_change(window, cx);
                             cx.notify();
                         }
                         Err(err) => {
@@ -181,6 +194,9 @@ impl GraceApp {
                                 "[er-save] periodic cleanup failed: {}",
                                 err.message
                             );
+                            if this.pending_exit {
+                                this.maybe_finish_pending_exit(window, cx);
+                            }
                         }
                     }
                     true
@@ -208,10 +224,16 @@ impl GraceApp {
                     .await;
                 tick_no = tick_no.wrapping_add(1);
                 let do_refresh = tick_no % 2 == 0;
-                let key_hint = this
-                    .read_with(cx, |this, _| this.model.state.active_key())
-                    .ok()
-                    .flatten();
+                let (key_hint, auto_enabled, start_ver) = match this.read_with(cx, |this, _| {
+                    (
+                        this.model.state.active_key(),
+                        this.model.state.settings.auto_backup_enabled,
+                        this.model.service().state_version(),
+                    )
+                }) {
+                    Ok(v) => v,
+                    Err(_) => break,
+                };
                 let svc_probe = service.clone();
                 // Run process enumeration, disk profile scan and SQLite lookup
                 // off the UI foreground thread so idle polling never stalls
@@ -235,27 +257,29 @@ impl GraceApp {
                                 })
                             })
                             .or(key_hint);
-                        let last_auto = active_key
-                            .as_ref()
-                            .and_then(|k| svc_probe.last_auto_at(k));
+                        let last_auto = if running && auto_enabled {
+                            active_key.as_ref().and_then(|k| svc_probe.last_auto_at(k))
+                        } else {
+                            None
+                        };
                         (running, refreshed, last_auto)
                     })
                     .await;
                 let tick = this.update(cx, |this, cx| {
                     let profiles_changed = match bg_profiles {
-                        Some((profiles, active)) => {
+                        Some((profiles, active))
+                            if this.model.service().state_version() == start_ver =>
+                        {
                             this.model.apply_background_profiles(profiles, active)
                         }
-                        None => false,
+                        _ => false,
                     };
                     let game_changed = this.model.set_game_running(running);
-                    let st = &this.model.state;
-                    let key = st.active_key();
-                    // A user write / existing auto attempt owns the service:
-                    // do not tick the engine at all, so the trigger stays
-                    // pending and is redelivered after busy clears. Ticking and
-                    // reporting QuietSkip here would silently swallow it.
-                    if !st.busy.is_idle() || st.auto.attempt_in_flight {
+                    let key = this.model.state.active_key();
+                    // A user write / existing auto / tray quick-save owns the
+                    // service: do not tick the engine at all, so the trigger
+                    // stays pending and is redelivered after busy clears.
+                    if this.write_in_flight() {
                         if profiles_changed || game_changed {
                             if profiles_changed {
                                 this.sync_tray(cx);
@@ -264,6 +288,7 @@ impl GraceApp {
                         }
                         return (AutoAction::None, key);
                     }
+                    let st = &this.model.state;
                     let inputs = AutoTickInputs {
                         enabled: st.settings.auto_backup_enabled,
                         interval_minutes: st.settings.interval_minutes,
@@ -275,7 +300,11 @@ impl GraceApp {
                             .as_ref()
                             .map(|p| p.on_disk)
                             .unwrap_or(false),
-                        last_auto_at: last_auto,
+                        last_auto_at: if this.model.service().state_version() == start_ver {
+                            last_auto
+                        } else {
+                            None
+                        },
                     };
                     let out = engine.tick(&inputs);
                     let retrying = out.status.is_retrying();

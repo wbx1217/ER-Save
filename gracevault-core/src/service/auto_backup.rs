@@ -249,16 +249,11 @@ impl AppService {
         }
         let inner = lock_inner(&self.inner);
         let key = canonical_profile_key(&inner, key);
-        let rows = inner
+        inner
             .vault
-            .list_snapshots(&key.steam_id, &key.filename)
-            .ok()?;
-        rows.iter()
-            .filter(|s| {
-                !s.deleted && matches!(s.category.as_str(), "auto" | "launch" | "exit")
-            })
-            .map(|s| s.created_at)
-            .max()
+            .latest_auto_created_at(&key.steam_id, &key.filename)
+            .ok()
+            .flatten()
     }
 
     /// Turn the "只读练 Boss" flag on/off for the **currently active** profile

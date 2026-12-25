@@ -661,14 +661,6 @@ pub const CLOSE_BEHAVIOR_CHOICES: [(&str, &str); 3] = [
     ("exit", "直接退出"),
 ];
 
-/// Chinese label for a persisted `close_behavior` string (never panics; an
-/// unknown value reads `无效的关闭行为` so a corrupt draft is visible).
-pub fn close_behavior_label(value: &str) -> &'static str {
-    desktop::CloseBehavior::parse(value)
-        .map(|b| b.label())
-        .unwrap_or("无效的关闭行为")
-}
-
 /// The four editable global hotkeys in canonical order (save, star-save,
 /// restore, toggle-window). Mirrors `AppSettings` hotkey fields and
 /// `desktop::HotkeyAction::{Save, StarSave, Restore, ToggleWindow}`.
@@ -759,12 +751,6 @@ pub fn hotkey_values(settings: &AppSettings) -> [String; 4] {
     ]
 }
 
-/// Return the four default hotkey strings (F8 / Shift+F8 / F9 / Alt+E) in
-/// canonical order.
-pub fn default_hotkey_values() -> [String; 4] {
-    desktop::default_bindings().map(|b| b.to_string())
-}
-
 /// Validate the four hotkey strings of a settings draft through the core
 /// policy (parse errors, reserved keys and duplicates after normalization).
 pub fn validate_hotkey_values(settings: &AppSettings) -> Vec<String> {
@@ -790,6 +776,7 @@ pub fn settings_editable_equal(a: &AppSettings, b: &AppSettings) -> bool {
         && a.hotkey_restore == b.hotkey_restore
         && a.hotkey_toggle_window == b.hotkey_toggle_window
         && a.game_launch_path == b.game_launch_path
+        && a.profile_launch_paths == b.profile_launch_paths
 }
 
 /// Normalize a game launch path typed / picked by the user: trim surrounding

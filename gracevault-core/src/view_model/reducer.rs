@@ -261,19 +261,6 @@ pub fn render(inputs: &ViewInputs, state: &ViewState) -> ViewOutput {
     render_resolved(&resolved, state, &query, &entries)
 }
 
-/// Pure reducer: runs `action` against a cloned state and returns the new
-/// state plus its rendered output. Equivalent to
-/// `{ let mut s = state.clone(); let out = s.apply_action(inputs, action); (s, out) }`.
-pub fn reduce(
-    inputs: &ViewInputs,
-    state: &ViewState,
-    action: ViewAction,
-) -> (ViewState, ViewOutput) {
-    let mut next = state.clone();
-    let output = next.apply_action(inputs, action);
-    (next, output)
-}
-
 // ---------------------------------------------------------------------------
 // State transitions
 // ---------------------------------------------------------------------------
@@ -301,11 +288,6 @@ impl ViewState {
         self.page = output.page_info.page;
         self.selected_id = output.selected_id;
         output
-    }
-
-    /// Alias of [`ViewState::reconcile`] (name used in the Batch 1 contract).
-    pub fn reconcile_selection(&mut self, inputs: &ViewInputs) -> ViewOutput {
-        self.reconcile(inputs)
     }
 
     /// Reconcile after a *background* data refresh (new snapshot inserted,

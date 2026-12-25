@@ -102,6 +102,9 @@ impl GraceApp {
                             .success_state()
                             .map(|s| s.rebuilt)
                             .unwrap_or(false);
+                        // Return inspector to Detail so subsequent in-game F8/F9
+                        // hotkeys are not blocked by the stale result page.
+                        let _ = this.model.success_done();
                         let title = format!("已还原 · {target_label}");
                         let subtitle = if rebuilt {
                             "已重建存档 · 标题界面点「继续游戏」生效"
@@ -121,9 +124,12 @@ impl GraceApp {
                             .error_state()
                             .map(|e| e.message.clone())
                             .unwrap_or_else(|| "还原失败，请稍后重试".to_string());
+                        // Return inspector to Detail so subsequent in-game F8/F9
+                        // hotkeys remain active; keep full error in log/last_error.
+                        let _ = this.model.back_to_detail();
                         desktop::logging::log("hotkey.f9.quick_restore.err", &msg);
                         this.announce(format!("还原失败：{msg}"));
-                        crate::hud::show(cx, "还原失败", msg, crate::hud::HudTone::Error);
+                        crate::hud::show(cx, "还原失败", "", crate::hud::HudTone::Error);
                     }
                     gracevault_app::model::RestoreFinish::Repreview(_)
                     | gracevault_app::model::RestoreFinish::Ignored => {}
@@ -231,12 +237,7 @@ impl GraceApp {
                                 "hotkey.f9.confirm.silent.rejected",
                                 "model refused quick restore",
                             );
-                            crate::hud::show(
-                                cx,
-                                "无法还原",
-                                "当前有操作正在进行或存档不可用",
-                                crate::hud::HudTone::Error,
-                            );
+                            crate::hud::show(cx, "还原失败", "", crate::hud::HudTone::Error);
                             self.after_change(window, cx);
                         }
                     }
@@ -336,6 +337,10 @@ impl GraceApp {
     /// Background save that preserves any open modal / note edit / search
     /// input (US-82). Uses the same service write path and HUD/toast routing.
     pub(super) fn tray_quick_save(&mut self, starred: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.write_in_flight() {
+            desktop::logging::log("save.tray.busy", "ignored while a write is in flight");
+            return;
+        }
         let Some(profile) = self.model.state.active_profile.as_ref() else {
             let msg = "尚未选择档案，无法保存".to_string();
             self.external_feedback(window, cx, "保存失败", &msg, ToastTone::Error);
@@ -378,6 +383,8 @@ impl GraceApp {
                         );
                     }
                     Err(err) => {
+                        let rate_limited =
+                            err.kind == gracevault_core::service::ErrorKind::RateLimited;
                         let msg = err.message.clone();
                         this.model
                             .show_notice(format!("保存失败：{msg}"), ToastTone::Error);
@@ -387,12 +394,21 @@ impl GraceApp {
                             &format!("starred={} profile={} err={}", starred, key.filename, msg),
                         );
                         if this.should_use_hud(window, cx) {
-                            crate::hud::show(
-                                cx,
-                                "保存失败",
-                                gracevault_app::model::auto_failure_message(&msg),
-                                crate::hud::HudTone::Error,
-                            );
+                            if rate_limited {
+                                crate::hud::show(
+                                    cx,
+                                    "请勿重复保存",
+                                    "",
+                                    crate::hud::HudTone::Info,
+                                );
+                            } else {
+                                crate::hud::show(
+                                    cx,
+                                    "保存失败",
+                                    "",
+                                    crate::hud::HudTone::Error,
+                                );
+                            }
                         }
                     }
                 }

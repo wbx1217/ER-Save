@@ -1658,7 +1658,10 @@ fn f9_quick_restore_writes_target_creates_restore_point_and_guards_busy_or_delet
     // Automatic pre_restore safety snapshot must have been created.
     let success = h.m().success_state().expect("success state");
     assert!(success.bound_rp_id.is_some());
-    assert!(h.mm().back_to_detail());
+    // While inspector holds Success, global hotkeys are blocked until returned to Detail.
+    assert!(h.m().has_blocking_dialog_for_global_action());
+    assert!(h.mm().success_done());
+    assert!(!h.m().has_blocking_dialog_for_global_action());
 
     // Deleted target is rejected.
     let del_id = h.model_save(105, false);

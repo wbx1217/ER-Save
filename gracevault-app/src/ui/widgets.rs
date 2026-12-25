@@ -187,6 +187,7 @@ pub fn button(
         .font_weight(weight)
         .text_color(effective_fg)
         .flex_shrink_0()
+        .min_w(px(0.))
         .when(enabled, move |d| {
             d.cursor_pointer()
                 .hover(move |s| {
@@ -218,64 +219,6 @@ pub fn button(
     btn.child(div().whitespace_nowrap().child(label))
 }
 
-#[allow(dead_code)]
-pub fn icon_button(
-    id: impl Into<ElementId>,
-    name: IconName,
-    label: &'static str,
-    p: &Palette,
-    enabled: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let p_tip = *p;
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label)
-        .tooltip_show_delay(TOOLTIP_SHOW_DELAY)
-        .tooltip(move |_, cx| tooltip_view(label, &p_tip, cx))
-        .flex()
-        .items_center()
-        .justify_center()
-        .size(px(28.))
-        .rounded(px(7.))
-        .text_color(if enabled { p.text3 } else { p.text3.opacity(0.45) })
-        .when(enabled, |d| {
-            d.cursor_pointer()
-                .hover(move |s| s.bg(p.hover).text_color(p.text))
-                .on_click(on_click)
-        })
-        .child(icon_el(
-            name,
-            15.,
-            if enabled { p.text3 } else { p.text3.opacity(0.45) },
-        ))
-}
-
-#[allow(dead_code)]
-pub fn link_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    p: &Palette,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    div()
-        .id(id)
-        .role(Role::Button)
-        .aria_label(label.to_string())
-        .cursor_pointer()
-        .px(px(5.))
-        .py(px(3.))
-        .rounded(px(6.))
-        .text_size(px(TEXT_SM))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(p.accent_ink)
-        .hover(move |s| s.bg(p.accent_soft))
-        .child(label)
-        .on_click(on_click)
-}
-
 /// Keycap pill: 19 px high, mono TEXT_XS, radius 5 (borderless surface elevation).
 pub fn kbd(label: impl Into<SharedString>, p: &Palette, on_accent: bool) -> Div {
     let label: SharedString = label.into();
@@ -301,31 +244,6 @@ pub fn kbd(label: impl Into<SharedString>, p: &Palette, on_accent: bool) -> Div 
 /// A hairline divider (`design .rule`).
 pub fn rule(p: &Palette) -> Div {
     div().w_full().h(px(1.)).bg(p.line)
-}
-
-/// Small section label used by settings.
-#[allow(dead_code)]
-pub fn caption(text: impl Into<SharedString>, p: &Palette, color: Option<Rgba>) -> Div {
-    div()
-        .text_size(px(TEXT_XS))
-        .font_family(FONT_UI)
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(color.unwrap_or(p.text3))
-        .child(text.into())
-}
-
-/// Pill-shaped small count used in settings/prune confirmations.
-#[allow(dead_code)]
-pub fn badge(text: impl Into<SharedString>, fg: Rgba, bg: Rgba) -> Div {
-    div()
-        .px(px(7.))
-        .py(px(2.))
-        .rounded(px(6.))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(TEXT_XS))
-        .font_weight(FontWeight::MEDIUM)
-        .child(text.into())
 }
 
 /// A centered empty-state block (list or inspector).

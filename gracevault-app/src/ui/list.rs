@@ -32,10 +32,8 @@ use gpui_kit::*;
 // Small visual helpers
 // ---------------------------------------------------------------------------
 
-fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
-    let color: Hsla = color.into();
-    vec![BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.))]
-}
+use crate::ui::focus_ring;
+use gracevault_app::model::format_hhmm as time_hm;
 
 /// An icon that inherits the surrounding text colour (hover / focus states).
 fn inherited_icon(name: IconName, size: f32) -> AnyElement {
@@ -52,14 +50,6 @@ fn thumb_shadows(p: &Palette) -> Vec<BoxShadow> {
         BoxShadow::new(px(0.), px(1.), p.shadow_thumb.into()).blur_radius(px(2.)),
         BoxShadow::new(px(0.), px(0.), p.shadow_hairline.into()).spread_radius(px(1.)),
     ]
-}
-
-fn time_hm(secs: i64) -> String {
-    Local
-        .timestamp_opt(secs, 0)
-        .single()
-        .map(|dt| dt.format("%H:%M").to_string())
-        .unwrap_or_else(|| "--:--".to_string())
 }
 
 fn weekday_cn(weekday: Weekday) -> &'static str {

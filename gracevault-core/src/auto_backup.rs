@@ -340,11 +340,6 @@ impl AutoAttemptResult {
         }
     }
 
-    /// True for [`AutoAttemptResult::Failed`].
-    pub fn is_failure(&self) -> bool {
-        matches!(self, AutoAttemptResult::Failed { .. })
-    }
-
     /// Map the `AppService::auto_snapshot` result into the engine's vocabulary:
     /// `Saved` → `Saved { created_at }`; `SkippedDuplicate` → `SkippedDuplicate`;
     /// `NoProfile`/`NoSaveFile` → `QuietSkip`; `Err` → `Failed { message }`.
@@ -440,6 +435,7 @@ pub struct AutoBackupEngine {
     retrying: bool,
     last_auto_at: Option<i64>,
     game_running: bool,
+    last_now_ms: Option<i64>,
 }
 
 impl AutoBackupEngine {
@@ -458,6 +454,23 @@ impl AutoBackupEngine {
     pub fn tick(&mut self, inputs: &AutoTickInputs) -> AutoTickOutcome {
         let now = inputs.now_ms;
         let interval_ms = i64::from(inputs.interval_minutes.clamp(1, 180)) * 60_000;
+        // Guard against backward wall-clock jumps (NTP/manual adjustment) so
+        // scheduled backups and 30 s retries do not stall for the rollback delta.
+        if self.last_now_ms.is_some_and(|prev| now < prev) {
+            if let Some(due) = self.next_auto_due_ms {
+                let capped = now.saturating_add(interval_ms);
+                if due > capped {
+                    self.next_auto_due_ms = Some(capped);
+                }
+            }
+            if let Some(p) = self.pending.as_mut() {
+                let capped = now.saturating_add(RETRY_INTERVAL_MS as i64);
+                if !p.dispatched && p.due_ms > capped {
+                    p.due_ms = capped;
+                }
+            }
+        }
+        self.last_now_ms = Some(now);
         self.last_auto_at = inputs.last_auto_at;
         self.game_running = inputs.game_running;
 
@@ -476,27 +489,11 @@ impl AutoBackupEngine {
             return self.tick_outcome(AutoAction::None, false);
         }
 
-        // 2) First enabled tick = application startup (or first tick at all).
+        // 2) First enabled tick (startup) or re-enabling after being disabled.
         //    If the game is already running: NO Launch; start the interval
         //    timer from now. If not running: wait for the NotRunning→Running edge.
-        if !self.initialized {
+        if !self.initialized || !self.enabled {
             self.initialized = true;
-            self.enabled = true;
-            self.interval_ms = interval_ms;
-            self.prev_game_running = inputs.game_running;
-            self.pending = None;
-            self.retrying = false;
-            self.next_auto_due_ms = if inputs.game_running {
-                Some(now.saturating_add(interval_ms))
-            } else {
-                None
-            };
-            return self.tick_outcome(AutoAction::None, false);
-        }
-
-        // 3) Enabling while running: no Launch; count from the enabling tick.
-        //    Enabling while not running: wait for the launch edge.
-        if !self.enabled {
             self.enabled = true;
             self.interval_ms = interval_ms;
             self.prev_game_running = inputs.game_running;

@@ -166,11 +166,8 @@ impl GraceApp {
                 self.handle_hotkey(action, at_ms, window, cx);
             }
             desktop::DesktopEvent::TrayToggle => self.toggle_main_window(window, cx),
-            desktop::DesktopEvent::TrayShow
-            | desktop::DesktopEvent::TrayLeftClick
-            | desktop::DesktopEvent::SecondInstance => {
+            desktop::DesktopEvent::TrayLeftClick | desktop::DesktopEvent::SecondInstance => {
                 let origin = match ev {
-                    desktop::DesktopEvent::TrayShow => "tray.show",
                     desktop::DesktopEvent::TrayLeftClick => "tray.left_click",
                     _ => "second_instance",
                 };
@@ -190,13 +187,6 @@ impl GraceApp {
                 let _ = self.model.cancel_close_confirm();
                 self.request_exit(window, cx);
             }
-            desktop::DesktopEvent::TrayBuildFailed(msg) => {
-                desktop::logging::log("tray.error", &msg);
-                self.model
-                    .add_integration_warning(format!("系统托盘不可用：{msg}"));
-                self.after_change(window, cx);
-                cx.notify();
-            }
         }
     }
 
@@ -211,6 +201,8 @@ impl GraceApp {
         !self.model.state.busy.is_idle()
             || self.model.is_auto_attempt_in_flight()
             || self.quick_saves_in_flight > 0
+            || self.model.state.profile_menu.readonly_busy
+            || self.cleanup_in_flight
     }
 
     /// US-67/66: toast only when the main window is actually visible AND in
@@ -312,6 +304,7 @@ impl GraceApp {
         let ok = desktop::window::hide_main(self.main_hwnd);
         if ok {
             self.clear_thumb_cache();
+            self.model.service().shrink_memory();
             desktop::window::trim_working_set();
         }
         desktop::logging::log(
@@ -531,9 +524,18 @@ impl GraceApp {
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| log_path.clone());
-        let target = if dir.is_dir() { dir } else { log_path.clone() };
-        match std::process::Command::new("explorer.exe").arg(&target).spawn() {
-            Ok(_) => {
+        let target = if dir.is_dir() {
+            dir.clone()
+        } else {
+            log_path.clone()
+        };
+        let open_res = if dir.is_dir() {
+            gracevault_app::b5_platform::open_folder(&dir)
+        } else {
+            gracevault_app::b5_platform::reveal_in_explorer(&log_path)
+        };
+        match open_res {
+            Ok(()) => {
                 desktop::logging::log(
                     "log.open_location",
                     &format!("opened {}", target.display()),

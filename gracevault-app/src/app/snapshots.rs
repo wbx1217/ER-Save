@@ -94,12 +94,6 @@ impl GraceApp {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn act_theme_cycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = self.theme_choice.next();
-        self.act_theme(next, window, cx);
-    }
-
     pub fn act_banner_dismiss(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.model.dismiss_banner() {
             window.focus(&self.focus.root, cx);
@@ -142,6 +136,10 @@ impl GraceApp {
             let _ = this.update_in(cx, |this, window, cx| {
                 let job_starred = job.starred;
                 let job_file = job.key.filename.clone();
+                let rate_limited = matches!(
+                    &result,
+                    Err(err) if err.kind == gracevault_core::service::ErrorKind::RateLimited
+                );
                 let ok = this.model.finish_save(job, result);
                 let use_hud = this.should_use_hud(window, cx);
                 let toast_text = this
@@ -184,15 +182,11 @@ impl GraceApp {
                     // Do not steal focus after a background save: the user may
                     // still be on a row, a toolbar button, or a tab stop.
                 } else if use_hud {
-                    let msg = toast_text
-                        .or_else(|| this.model.state.last_error.clone())
-                        .unwrap_or_else(|| "保存失败，请重试".to_string());
-                    crate::hud::show(
-                        cx,
-                        "保存失败",
-                        gracevault_app::model::auto_failure_message(&msg),
-                        crate::hud::HudTone::Error,
-                    );
+                    if rate_limited {
+                        crate::hud::show(cx, "请勿重复保存", "", crate::hud::HudTone::Info);
+                    } else {
+                        crate::hud::show(cx, "保存失败", "", crate::hud::HudTone::Error);
+                    }
                 }
                 this.after_change(window, cx);
                 cx.notify();

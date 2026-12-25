@@ -1879,3 +1879,106 @@ fn a3_readonly_is_preserved_by_restore_and_restore_keeps_target_readonly() {
     assert!(!off.is_readonly && !sb.is_readonly(&key));
     let _ = sb.svc().drain_events();
 }
+
+#[test]
+fn engine_defer_dispatched_redispatches_trigger_on_next_tick() {
+    let mut eng = AutoBackupEngine::new();
+    let t0 = 1_000_000i64;
+    let out = eng.tick(&AutoTickInputs {
+        enabled: true,
+        interval_minutes: 10,
+        game_running: false,
+        now_ms: t0,
+        has_active_profile: true,
+        save_exists: true,
+        last_auto_at: None,
+    });
+    assert_eq!(out.action, AutoAction::None);
+
+    let out = eng.tick(&AutoTickInputs {
+        enabled: true,
+        interval_minutes: 10,
+        game_running: true,
+        now_ms: t0 + 3_000,
+        has_active_profile: true,
+        save_exists: true,
+        last_auto_at: None,
+    });
+    assert_eq!(out.action, AutoAction::Launch);
+
+    // Caller could not acquire busy lock; defer it so next tick redispatches.
+    eng.defer_dispatched();
+    let out = eng.tick(&AutoTickInputs {
+        enabled: true,
+        interval_minutes: 10,
+        game_running: true,
+        now_ms: t0 + 6_000,
+        has_active_profile: true,
+        save_exists: true,
+        last_auto_at: None,
+    });
+    assert_eq!(out.action, AutoAction::Launch);
+}
+
+#[test]
+fn engine_backward_clock_jump_reanchors_due_timers() {
+    let mut eng = AutoBackupEngine::new();
+    let t0 = 10_000_000i64;
+    let base = AutoTickInputs {
+        enabled: true,
+        interval_minutes: 10,
+        game_running: true,
+        now_ms: t0,
+        has_active_profile: true,
+        save_exists: true,
+        last_auto_at: None,
+    };
+    let _ = eng.tick(&base);
+    // Step wall clock backward by 1 hour.
+    let back = t0 - 3_600_000;
+    let _ = eng.tick(&AutoTickInputs {
+        now_ms: back,
+        ..base
+    });
+    // Advance just past the 10-minute interval from the new wall time.
+    let out = eng.tick(&AutoTickInputs {
+        now_ms: back + 600_001,
+        ..base
+    });
+    assert_eq!(out.action, AutoAction::Auto);
+}
+
+#[test]
+fn service_last_auto_at_returns_max_active_auto_timestamp_only() {
+    let sb = Sandbox::new("last-auto-sql");
+    let key = Sandbox::key();
+    sb.write_save(&key, &big_save(1));
+    sb.svc().refresh_profiles();
+    assert_eq!(sb.svc().last_auto_at(&key), None);
+
+    sb.clock.set(1_000);
+    let _ = sb.svc().auto_snapshot(&key, AutoBackupKind::Launch, None).unwrap();
+    assert_eq!(sb.svc().last_auto_at(&key), Some(1_000));
+
+    sb.write_save(&key, &big_save(2));
+    sb.clock.set(2_000);
+    let _ = sb.svc().auto_snapshot(&key, AutoBackupKind::Auto, None).unwrap();
+    assert_eq!(sb.svc().last_auto_at(&key), Some(2_000));
+
+    // Manual save at a later timestamp must not affect `last_auto_at`.
+    sb.write_save(&key, &big_save(3));
+    sb.clock.set(3_000);
+    let _ = sb.svc().save_current(&key, false).unwrap();
+    assert_eq!(sb.svc().last_auto_at(&key), Some(2_000));
+
+    // Deleted auto snapshot must be ignored.
+    sb.write_save(&key, &big_save(4));
+    sb.clock.set(4_000);
+    let saved = match sb.svc().auto_snapshot(&key, AutoBackupKind::Exit, None).unwrap() {
+        AutoSnapshotOutcome::Saved { snapshot, .. } => snapshot,
+        other => panic!("expected Saved, got {other:?}"),
+    };
+    assert_eq!(sb.svc().last_auto_at(&key), Some(4_000));
+    sb.svc().delete_snapshot(saved.id).unwrap();
+    assert_eq!(sb.svc().last_auto_at(&key), Some(2_000));
+}

@@ -8,7 +8,7 @@
 //! the toast / undo affordance in the root shell.
 
 use crate::app::GraceApp;
-use crate::ui::widgets;
+use crate::ui::{focus_ring, widgets};
 use gracevault_app::model::{Busy, ViewKind};
 use gracevault_app::theme::{
     FONT_MONO, FONT_UI, Palette, TEXT_BASE, TEXT_LG, TEXT_SM, TEXT_XL, TEXT_XS,
@@ -18,11 +18,6 @@ use gpui_kit::base::A11yDisabledExt as _;
 use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-
-fn focus_ring(color: impl Into<Hsla>) -> Vec<BoxShadow> {
-    let color: Hsla = color.into();
-    vec![BoxShadow::new(px(0.), px(0.), color).spread_radius(px(2.))]
-}
 
 fn keycap(label: &'static str, p: &Palette, on_accent: bool, quiet: bool) -> Div {
     let (bg, fg) = if on_accent {

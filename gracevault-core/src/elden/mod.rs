@@ -69,18 +69,6 @@ pub struct CharacterSlotInfo {
     pub location_aliases: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FullSaveDetails {
-    pub snapshot_id: i64,
-    pub filename: String,
-    pub raw_size: u64,
-    pub stored_size: u64,
-    pub raw_hash: String,
-    pub characters: Vec<CharacterSlotInfo>,
-    pub deleted_slot_count: usize,
-}
-
 /// Return `%APPDATA%\EldenRing` on Windows.
 pub fn elden_ring_root() -> Option<PathBuf> {
     dirs::data_dir().map(|d| d.join("EldenRing"))
@@ -104,17 +92,8 @@ pub fn save_display_name(filename: &str) -> String {
     }
 }
 
-/// Scan the real `%APPDATA%\EldenRing` root (production convenience).
-pub fn discover_profiles() -> Vec<SaveProfile> {
-    let Some(root) = elden_ring_root() else {
-        return Vec::new();
-    };
-    discover_profiles_in(&root)
-}
-
 /// Scan an injected save root for all 17-digit SteamID64 folders and save files
-/// inside them. Tests pass a sandbox directory; production passes
-/// `%APPDATA%\EldenRing` via [`discover_profiles`].
+/// inside them. Tests pass a sandbox directory.
 pub fn discover_profiles_in(root: &Path) -> Vec<SaveProfile> {
     let Ok(entries) = fs::read_dir(root) else {
         return Vec::new();
@@ -208,18 +187,9 @@ pub fn valid_save_identity(steam_id: &str, filename: &str) -> bool {
         && filename != ".."
 }
 
-/// Build a placeholder profile for a save identity that exists only in the vault.
-///
-/// The path is reconstructed from the canonical `%APPDATA%\EldenRing\<SteamID>\<filename>`
-/// layout, so both fields are strictly validated before they ever reach a path join —
-/// a corrupted vault row must not become a path traversal.
-pub fn historical_profile(steam_id: &str, filename: &str) -> Option<SaveProfile> {
-    let root = elden_ring_root()?;
-    historical_profile_in(&root, steam_id, filename)
-}
-
-/// Injected-root variant of [`historical_profile`]: build the placeholder
-/// profile for a vault-only identity under `root` (no disk access required).
+/// Build a placeholder profile for a vault-only identity under `root` (no disk
+/// access required). Both fields are strictly validated before reaching a path
+/// join so a corrupted vault row cannot become a path traversal.
 pub fn historical_profile_in(root: &Path, steam_id: &str, filename: &str) -> Option<SaveProfile> {
     if !valid_save_identity(steam_id, filename) {
         return None;
@@ -434,9 +404,17 @@ fn parse_slot_details(
                 ]
                 .iter()
                 .all(|&v| (1..=99).contains(&v));
-                let stat_sum =
-                    vigor + mind + endurance + strength + dexterity + intelligence + faith + arcane;
-                if valid && stat_sum == expected_level + 79 {
+                if valid
+                    && (vigor
+                        + mind
+                        + endurance
+                        + strength
+                        + dexterity
+                        + intelligence
+                        + faith
+                        + arcane)
+                        == expected_level + 79
+                {
                     let runes = read_u32_le(slot_slice, lv_off + 4);
                     let mut eq = CharacterEquipment {
                         weapons: Vec::new(),
@@ -512,15 +490,15 @@ fn parse_slot_details(
 
 /// Parse all active character slots + count of previously deleted slots in `ER0000.sl2` / `.co2`.
 pub fn parse_all_characters_with_deleted(data: &[u8]) -> (Vec<CharacterSlotInfo>, usize) {
+    parse_characters_inner(data, true)
+}
+
+fn parse_characters_inner(data: &[u8], include_details: bool) -> (Vec<CharacterSlotInfo>, usize) {
     if data.len() < 0x1903000 || &data[0..4] != b"BND4" {
         return (Vec::new(), 0);
     }
 
     let entry_10_desc = 0x40 + 10 * 0x20;
-    if data.len() < entry_10_desc + 0x20 {
-        return (Vec::new(), 0);
-    }
-
     let ud10_offset = read_u32_le(data, entry_10_desc + 0x10) as usize;
     let active_flags_off = ud10_offset.saturating_add(0x1964);
     let summary_base = ud10_offset.saturating_add(0x196E);
@@ -569,42 +547,52 @@ pub fn parse_all_characters_with_deleted(data: &[u8]) -> (Vec<CharacterSlotInfo>
         ) as usize;
         let slot_off = read_u32_le(data, slot_desc + 0x10) as usize;
 
-        let (map_id, location_name, location_aliases) = if data.len() > slot_off + 0x18 {
-            let area = data[slot_off + 0x17];
-            let block = data[slot_off + 0x16];
-            let region = data[slot_off + 0x15];
-            let index = data[slot_off + 0x14];
-            let mid = format!("m{area:02}_{block:02}_{region:02}_{index:02}");
-            let (loc_name, aliases) = locations::resolve_location(area, block, region, index);
-            (mid, loc_name, aliases)
-        } else {
-            (String::new(), String::new(), String::new())
-        };
-
-        let (runes, stats, equipment, death_count) = if slot_off + slot_size <= data.len() {
-            let (r, st, eq) = parse_slot_details(
-                &data[slot_off..slot_off + slot_size.min(0x40000)],
-                level,
-                runes_memory,
-            );
-            let deaths = if slot_size > 0x10 {
-                parse_slot_deaths(&data[slot_off + 0x10..slot_off + slot_size])
+        let (map_id, location_name, location_aliases) =
+            if slot_off.checked_add(0x18).is_some_and(|end| end < data.len()) {
+                let area = data[slot_off + 0x17];
+                let block = data[slot_off + 0x16];
+                let region = data[slot_off + 0x15];
+                let index = data[slot_off + 0x14];
+                let mid = format!("m{area:02}_{block:02}_{region:02}_{index:02}");
+                let (loc_name, aliases) = locations::resolve_location(area, block, region, index);
+                (mid, loc_name, aliases)
             } else {
-                None
+                (String::new(), String::new(), String::new())
             };
-            (r, st, eq, deaths)
-        } else {
-            (
-                None,
-                None,
-                CharacterEquipment {
-                    weapons: Vec::new(),
-                    armor: Vec::new(),
-                    talismans: Vec::new(),
-                },
-                None,
-            )
-        };
+
+        let (runes, stats, equipment, death_count) =
+            if include_details
+                && slot_off
+                    .checked_add(slot_size)
+                    .is_some_and(|end| end <= data.len())
+            {
+                let slot_end = slot_off + slot_size;
+                let (r, st, eq) = parse_slot_details(
+                    &data[slot_off..slot_off + slot_size.min(0x40000)],
+                    level,
+                    runes_memory,
+                );
+                let deaths = if slot_size > 0x10 {
+                    slot_off
+                        .checked_add(0x10)
+                        .and_then(|start| data.get(start..slot_end))
+                        .and_then(parse_slot_deaths)
+                } else {
+                    None
+                };
+                (r, st, eq, deaths)
+            } else {
+                (
+                    None,
+                    None,
+                    CharacterEquipment {
+                        weapons: Vec::new(),
+                        armor: Vec::new(),
+                        talismans: Vec::new(),
+                    },
+                    None,
+                )
+            };
 
         chars.push(CharacterSlotInfo {
             slot_index: slot + 1,
@@ -628,7 +616,7 @@ pub fn parse_all_characters_with_deleted(data: &[u8]) -> (Vec<CharacterSlotInfo>
 
 /// Extract summary metadata for the primary character (plus aggregated location aliases across slots).
 pub fn parse_sl2_metadata(data: &[u8]) -> SaveMetadata {
-    let (chars, _) = parse_all_characters_with_deleted(data);
+    let (chars, _) = parse_characters_inner(data, false);
     if let Some(primary) = chars.first() {
         let all_aliases = chars
             .iter()
@@ -938,6 +926,62 @@ mod tests {
         // Implausible sentinel values (> 1_000_000) are rejected rather than shown as garbage.
         slot[pos..pos + 4].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(parse_slot_deaths(&slot), None);
+    }
+
+    #[test]
+    fn parse_slot_details_handles_overflowing_stat_words_without_panic() {
+        let mut slot = vec![0u8; 0x100];
+        let mem_off = 60usize;
+        let lv_off = mem_off - 8;
+        slot[mem_off..mem_off + 4].copy_from_slice(&1000u32.to_le_bytes());
+        slot[lv_off..lv_off + 4].copy_from_slice(&10u32.to_le_bytes());
+        // Fill all 8 preceding stat words with u32::MAX (would overflow in debug if summed before `valid`).
+        for i in 0..8 {
+            let off = lv_off - 44 + i * 4;
+            slot[off..off + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        }
+        let (runes, stats, _eq) = parse_slot_details(&slot, 10, 1000);
+        assert!(runes.is_none());
+        assert!(stats.is_none());
+    }
+
+    #[test]
+    fn parse_characters_handles_overflowing_slot_size_and_metadata_matches() {
+        let mut data = vec![0u8; 0x1903000];
+        data[0..4].copy_from_slice(b"BND4");
+        let ud10_offset = 0x1000usize;
+        let entry_10_desc = 0x40 + 10 * 0x20;
+        data[entry_10_desc + 0x10..entry_10_desc + 0x14]
+            .copy_from_slice(&(ud10_offset as u32).to_le_bytes());
+        let active_flags_off = ud10_offset + 0x1964;
+        let summary_base = ud10_offset + 0x196E;
+        data[active_flags_off] = 1;
+        let name: Vec<u8> = "Tarnished"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        data[summary_base..summary_base + name.len()].copy_from_slice(&name);
+        data[summary_base + 0x22..summary_base + 0x26].copy_from_slice(&42u32.to_le_bytes());
+        data[summary_base + 0x26..summary_base + 0x2A].copy_from_slice(&3600u32.to_le_bytes());
+
+        // Set entry 0 slot_off = 0x300, slot_size = u64::MAX - 0x200 (wraps past data.len() without checked_add).
+        let slot_desc = 0x40usize;
+        data[slot_desc + 0x08..slot_desc + 0x10]
+            .copy_from_slice(&(u64::MAX - 0x200).to_le_bytes());
+        data[slot_desc + 0x10..slot_desc + 0x14].copy_from_slice(&0x300u32.to_le_bytes());
+
+        let (chars, deleted) = parse_all_characters_with_deleted(&data);
+        assert_eq!(deleted, 0);
+        assert_eq!(chars.len(), 1);
+        assert_eq!(chars[0].name, "Tarnished");
+        assert_eq!(chars[0].level, 42);
+        assert_eq!(chars[0].playtime_secs, 3600);
+        assert!(chars[0].stats.is_none());
+
+        let meta = parse_sl2_metadata(&data);
+        assert_eq!(meta.char_name.as_deref(), Some("Tarnished"));
+        assert_eq!(meta.char_level, Some(42));
+        assert_eq!(meta.playtime_secs, Some(3600));
     }
 }
 
