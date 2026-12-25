@@ -14,9 +14,9 @@
 | :---: | :---: |
 | ![ER-Save 深色主题](docs/screenshots/main-dark.png) | ![档案与启动路径面板](docs/screenshots/profiles.png) |
 
-| 双栏设置面板 |
-| :---: |
-| ![ER-Save 设置面板](docs/screenshots/settings.png) |
+| 双栏设置面板 | 角色详情（属性 / 装备 / 死亡次数） |
+| :---: | :---: |
+| ![ER-Save 设置面板](docs/screenshots/settings.png) | ![ER-Save 角色详情](docs/screenshots/journal.png) |
 
 ---
 
